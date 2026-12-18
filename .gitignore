@@ -1,0 +1,35 @@
+# go
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# python
+__pycache__/
+*.pyc
+.venv/
+docengine/.venv/
+
+# node
+node_modules/
+web/dist/
+
+# env / secrets
+.env
+*.env
+!.env.example
+*.lic
+!distro/licenses/.gitkeep
+
+# offline bundles / heavy artifacts
+distro/bundles/
+distro/models/*
+!distro/models/.gitkeep
+*.tar.zst
+
+# editors / os
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
