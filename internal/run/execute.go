@@ -267,6 +267,28 @@ func (s *Service) execStandardApp(rc *callable.RunContext, r *Run) (map[string]a
 		}
 	}
 
+	// long-term memory injection (app-level and user-level items)
+	if rawStores, ok := cfg["memory_stores"]; ok {
+		for _, sid := range parseUUIDList(rawStores) {
+			rows, qerr := s.st.Pool.Query(rc.Ctx, `SELECT i.content FROM memory_items i JOIN memory_stores m ON m.id=i.store_id
+				WHERE i.store_id=$1 AND m.tenant_id=$2 AND (m.scope='app' OR i.user_id=$3) ORDER BY i.created_at DESC LIMIT 20`, sid, r.TenantID, r.UserID)
+			if qerr != nil {
+				continue
+			}
+			var lines []string
+			for rows.Next() {
+				var c string
+				if err := rows.Scan(&c); err == nil && strings.TrimSpace(c) != "" {
+					lines = append(lines, "- "+strings.TrimSpace(c))
+				}
+			}
+			rows.Close()
+			if len(lines) > 0 {
+				systemPrompt += "\n\n[长期记忆]\n" + strings.Join(lines, "\n")
+			}
+		}
+	}
+
 	var msgs []modelgw.Message
 	msgs = append(msgs, modelgw.Message{Role: "system", Content: systemPrompt})
 	// session history (messages created before this run)

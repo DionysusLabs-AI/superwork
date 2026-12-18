@@ -20,6 +20,7 @@ import (
 	"superwork/internal/apps"
 	"superwork/internal/audit"
 	"superwork/internal/authz"
+	"superwork/internal/cache"
 	"superwork/internal/callable"
 	"superwork/internal/config"
 	"superwork/internal/credential"
@@ -36,6 +37,8 @@ import (
 	"superwork/internal/registry"
 	"superwork/internal/resources"
 	"superwork/internal/run"
+	"superwork/internal/safety"
+	"superwork/internal/sandbox"
 	"superwork/internal/store"
 	"superwork/internal/toolcenter"
 	"superwork/internal/workflow"
@@ -88,10 +91,17 @@ func main() {
 	apprSvc := approval.New(st, cfg.ApprovalTTL)
 	audSvc := audit.New(st)
 	quotaSvc := quota.New(st)
+	cacheCli := cache.Open(cfg.ValkeyAddr, cfg.ValkeyPassword)
+	defer cacheCli.Close()
+	safetySvc := safety.New(st)
+	sandboxSvc := sandbox.New(cfg.DataDir+"/sandbox", cfg.EnableBash)
+	mwSvc.SetCache(cacheCli)
+	mwSvc.SetSafety(safetySvc)
 
 	svc := &callable.Services{
 		St: st, Registry: regSvc, Authz: authzSvc, Approvals: apprSvc, Audit: audSvc, Quota: quotaSvc,
 		Model: mwSvc, Cred: credSvc, HTTPAllowlist: cfg.HTTPAllowlist, PublicURL: cfg.PublicURL, Breaker: callable.NewBreaker(),
+		Cache: cacheCli, Safety: safetySvc, Sandbox: sandboxSvc,
 	}
 	svc.Knowledge = knowledge.New(st, mwSvc, objs, cfg.DocEngineURL)
 	invoker := &callable.Invoker{Svc: svc}
@@ -113,6 +123,7 @@ func main() {
 	api := httpapi.New(httpapi.Deps{
 		Cfg: cfg, St: st, ID: idSvc, Auth: authzSvc, Reg: regSvc, Runs: runSvc, Appr: apprSvc, Aud: audSvc,
 		Quota: quotaSvc, Model: mwSvc, Cred: credSvc, Know: svc.Knowledge, TC: tcSvc, Apps: appsSvc, Res: resSvc, Eval: evalSvc, Lic: licSvc, Pack: packSvc,
+		Cache: cacheCli, Safety: safetySvc, Obj: objs, Sandbox: sandboxSvc,
 	})
 
 	// 4) job worker (PG queue, FOR UPDATE SKIP LOCKED)
@@ -141,7 +152,7 @@ func main() {
 
 	// 5) background sweeper: approval expiry + alert rules
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -149,6 +160,8 @@ func main() {
 				return
 			case <-ticker.C:
 				runSvc.ExpireApprovals(rootCtx)
+				runSvc.EscalateStaleApprovals(rootCtx, cfg.ApprovalEscalateAfter)
+				runSvc.RunDueTriggers(rootCtx)
 				resSvc.EvaluateAlerts(rootCtx)
 			}
 		}

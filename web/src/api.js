@@ -73,3 +73,32 @@ export async function waitRun(runId, timeoutMs = 60000) {
 export function parseJSONSafe(s, fallback = null) {
   try { return JSON.parse(s) } catch { return fallback }
 }
+
+export async function downloadFile(path, fallbackName) {
+  const res = await fetch('/api/v1' + path, { headers: { Authorization: `Bearer ${getToken()}` } })
+  if (!res.ok) {
+    let msg = `下载失败 (${res.status})`
+    try { const d = await res.json(); msg = d?.error?.message || msg } catch {}
+    throw new Error(msg)
+  }
+  const blob = await res.blob()
+  const cd = res.headers.get('Content-Disposition') || ''
+  let name = fallbackName || 'download'
+  const m = /filename\*=UTF-8''([^;]+)/i.exec(cd)
+  if (m) { try { name = decodeURIComponent(m[1]) } catch {} }
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url; a.download = name
+  document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+const SPACE_KEY = 'sw_active_space'
+export function getActiveSpaceId() { return localStorage.getItem(SPACE_KEY) || '' }
+export function setActiveSpaceId(id) { if (id) localStorage.setItem(SPACE_KEY, id); else localStorage.removeItem(SPACE_KEY) }
+
+export function asObj(v, fallback = {}) {
+  if (v === null || v === undefined || v === '') return fallback
+  if (typeof v === 'object') return v
+  try { return JSON.parse(v) } catch { return fallback }
+}

@@ -13,31 +13,35 @@ import (
 // Config is loaded from environment (12-factor); optional YAML is intentionally
 // avoided in v1 so the single-binary deploy stays trivially auditable.
 type Config struct {
-	Addr               string
-	InternalAddr       string
-	DatabaseURL        string
-	ValkeyAddr         string
-	ValkeyPassword     string
-	S3Endpoint         string
-	S3AccessKey        string
-	S3SecretKey        string
-	S3Bucket           string
-	S3UseSSL           bool
-	DocEngineURL       string
-	JWTSecret          string
-	MasterKey          []byte // 32 bytes, AES-256-GCM
-	PublicURL          string
-	AdminEmail         string
-	AdminPassword      string
-	AdminTenant        string
-	RequireLicense     bool
-	AppPublishApproval bool
-	HTTPAllowlist      []string
-	WorkerConcurrency  int
-	JobPollInterval    time.Duration
-	ApprovalTTL        time.Duration
-	InstanceID         string
-	DevMode            bool
+	Addr                  string
+	InternalAddr          string
+	DatabaseURL           string
+	ValkeyAddr            string
+	ValkeyPassword        string
+	S3Endpoint            string
+	S3AccessKey           string
+	S3SecretKey           string
+	S3Bucket              string
+	S3UseSSL              bool
+	DocEngineURL          string
+	JWTSecret             string
+	MasterKey             []byte // 32 bytes, AES-256-GCM
+	PublicURL             string
+	AdminEmail            string
+	AdminPassword         string
+	AdminTenant           string
+	RequireLicense        bool
+	AppPublishApproval    bool
+	HTTPAllowlist         []string
+	WorkerConcurrency     int
+	JobPollInterval       time.Duration
+	ApprovalTTL           time.Duration
+	InstanceID            string
+	DevMode               bool
+	DataDir               string
+	PacksDir              string
+	EnableBash            bool
+	ApprovalEscalateAfter time.Duration
 }
 
 func env(key, def string) string {
@@ -73,29 +77,33 @@ func envInt(key string, def int) int {
 
 func Load() (*Config, error) {
 	c := &Config{
-		Addr:               env("SUPERWORK_ADDR", ":8080"),
-		InternalAddr:       env("SUPERWORK_INTERNAL_ADDR", ":9090"),
-		DatabaseURL:        env("DATABASE_URL", "postgres://superwork:superwork@127.0.0.1:5432/superwork?sslmode=disable"),
-		ValkeyAddr:         env("VALKEY_ADDR", "127.0.0.1:6379"),
-		ValkeyPassword:     env("VALKEY_PASSWORD", ""),
-		S3Endpoint:         env("S3_ENDPOINT", "127.0.0.1:9000"),
-		S3AccessKey:        env("S3_ACCESS_KEY", "superwork"),
-		S3SecretKey:        env("S3_SECRET_KEY", "superwork-secret"),
-		S3Bucket:           env("S3_BUCKET", "superwork"),
-		S3UseSSL:           envBool("S3_USE_SSL", false),
-		DocEngineURL:       strings.TrimRight(env("DOCENGINE_URL", "http://127.0.0.1:8000"), "/"),
-		JWTSecret:          env("JWT_SECRET", ""),
-		PublicURL:          strings.TrimRight(env("SUPERWORK_PUBLIC_URL", "http://127.0.0.1:8080"), "/"),
-		AdminEmail:         env("SUPERWORK_ADMIN_EMAIL", "admin@superwork.local"),
-		AdminPassword:      env("SUPERWORK_ADMIN_PASSWORD", "Admin@12345"),
-		AdminTenant:        env("SUPERWORK_ADMIN_TENANT", "默认工作空间"),
-		RequireLicense:     envBool("SUPERWORK_REQUIRE_LICENSE", false),
-		AppPublishApproval: envBool("SUPERWORK_APP_PUBLISH_APPROVAL", true),
-		WorkerConcurrency:  envInt("SUPERWORK_WORKERS", 4),
-		JobPollInterval:    time.Duration(envInt("SUPERWORK_JOB_POLL_MS", 300)) * time.Millisecond,
-		ApprovalTTL:        time.Duration(envInt("SUPERWORK_APPROVAL_TTL_HOURS", 24)) * time.Hour,
-		InstanceID:         env("SUPERWORK_INSTANCE_ID", "superwork-1"),
-		DevMode:            envBool("SUPERWORK_DEV_MODE", false),
+		Addr:                  env("SUPERWORK_ADDR", ":8080"),
+		InternalAddr:          env("SUPERWORK_INTERNAL_ADDR", ":9090"),
+		DatabaseURL:           env("DATABASE_URL", "postgres://superwork:superwork@127.0.0.1:5432/superwork?sslmode=disable"),
+		ValkeyAddr:            env("VALKEY_ADDR", "127.0.0.1:6379"),
+		ValkeyPassword:        env("VALKEY_PASSWORD", ""),
+		S3Endpoint:            env("S3_ENDPOINT", "127.0.0.1:9000"),
+		S3AccessKey:           env("S3_ACCESS_KEY", "superwork"),
+		S3SecretKey:           env("S3_SECRET_KEY", "superwork-secret"),
+		S3Bucket:              env("S3_BUCKET", "superwork"),
+		S3UseSSL:              envBool("S3_USE_SSL", false),
+		DocEngineURL:          strings.TrimRight(env("DOCENGINE_URL", "http://127.0.0.1:8000"), "/"),
+		JWTSecret:             env("JWT_SECRET", ""),
+		PublicURL:             strings.TrimRight(env("SUPERWORK_PUBLIC_URL", "http://127.0.0.1:8080"), "/"),
+		AdminEmail:            env("SUPERWORK_ADMIN_EMAIL", "admin@superwork.local"),
+		AdminPassword:         env("SUPERWORK_ADMIN_PASSWORD", "Admin@12345"),
+		AdminTenant:           env("SUPERWORK_ADMIN_TENANT", "默认工作空间"),
+		RequireLicense:        envBool("SUPERWORK_REQUIRE_LICENSE", false),
+		AppPublishApproval:    envBool("SUPERWORK_APP_PUBLISH_APPROVAL", true),
+		WorkerConcurrency:     envInt("SUPERWORK_WORKERS", 4),
+		JobPollInterval:       time.Duration(envInt("SUPERWORK_JOB_POLL_MS", 300)) * time.Millisecond,
+		ApprovalTTL:           time.Duration(envInt("SUPERWORK_APPROVAL_TTL_HOURS", 24)) * time.Hour,
+		InstanceID:            env("SUPERWORK_INSTANCE_ID", "superwork-1"),
+		DevMode:               envBool("SUPERWORK_DEV_MODE", false),
+		DataDir:               env("SUPERWORK_DATA_DIR", "/data"),
+		PacksDir:              env("SUPERWORK_PACKS_DIR", "./packs"),
+		EnableBash:            envBool("SUPERWORK_ENABLE_BASH", true),
+		ApprovalEscalateAfter: time.Duration(envInt("SUPERWORK_APPROVAL_ESCALATE_MIN", 30)) * time.Minute,
 	}
 	if raw := strings.TrimSpace(os.Getenv("HTTP_ALLOWLIST")); raw != "" {
 		for _, h := range strings.Split(raw, ",") {

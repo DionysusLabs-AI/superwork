@@ -17,6 +17,7 @@ import (
 	"superwork/internal/apps"
 	"superwork/internal/audit"
 	"superwork/internal/authz"
+	"superwork/internal/cache"
 	"superwork/internal/callable"
 	"superwork/internal/config"
 	"superwork/internal/credential"
@@ -25,11 +26,14 @@ import (
 	"superwork/internal/knowledge"
 	"superwork/internal/license"
 	"superwork/internal/modelgw"
+	"superwork/internal/objstore"
 	"superwork/internal/pack"
 	"superwork/internal/quota"
 	"superwork/internal/registry"
 	"superwork/internal/resources"
 	"superwork/internal/run"
+	"superwork/internal/safety"
+	"superwork/internal/sandbox"
 	"superwork/internal/store"
 	"superwork/internal/toolcenter"
 	"superwork/internal/workflow"
@@ -56,32 +60,40 @@ type API struct {
 	eval     *eval.Service
 	lic      *license.Service
 	pack     *pack.Service
+	cache    *cache.Client
+	safety   *safety.Service
+	obj      *objstore.Store
+	sandbox  *sandbox.Service
 	reqCount uint64
 }
 
 type Deps struct {
-	Cfg   *config.Config
-	St    *store.Store
-	ID    *identity.Service
-	Auth  *authz.Service
-	Reg   *registry.Service
-	Runs  *run.Service
-	Appr  *approval.Service
-	Aud   *audit.Service
-	Quota *quota.Service
-	Model *modelgw.Service
-	Cred  *credential.Service
-	Know  *knowledge.Service
-	TC    *toolcenter.Service
-	Apps  *apps.Service
-	Res   *resources.Service
-	Eval  *eval.Service
-	Lic   *license.Service
-	Pack  *pack.Service
+	Cfg     *config.Config
+	St      *store.Store
+	ID      *identity.Service
+	Auth    *authz.Service
+	Reg     *registry.Service
+	Runs    *run.Service
+	Appr    *approval.Service
+	Aud     *audit.Service
+	Quota   *quota.Service
+	Model   *modelgw.Service
+	Cred    *credential.Service
+	Know    *knowledge.Service
+	TC      *toolcenter.Service
+	Apps    *apps.Service
+	Res     *resources.Service
+	Eval    *eval.Service
+	Lic     *license.Service
+	Pack    *pack.Service
+	Cache   *cache.Client
+	Safety  *safety.Service
+	Obj     *objstore.Store
+	Sandbox *sandbox.Service
 }
 
 func New(d Deps) *API {
-	return &API{cfg: d.Cfg, st: d.St, id: d.ID, auth: d.Auth, reg: d.Reg, runs: d.Runs, appr: d.Appr, aud: d.Aud, quota: d.Quota, mw: d.Model, cred: d.Cred, know: d.Know, tc: d.TC, apps: d.Apps, res: d.Res, eval: d.Eval, lic: d.Lic, pack: d.Pack}
+	return &API{cfg: d.Cfg, st: d.St, id: d.ID, auth: d.Auth, reg: d.Reg, runs: d.Runs, appr: d.Appr, aud: d.Aud, quota: d.Quota, mw: d.Model, cred: d.Cred, know: d.Know, tc: d.TC, apps: d.Apps, res: d.Res, eval: d.Eval, lic: d.Lic, pack: d.Pack, cache: d.Cache, safety: d.Safety, obj: d.Obj, sandbox: d.Sandbox}
 }
 
 func (a *API) Middleware() gin.HandlerFunc { return a.middleware() }

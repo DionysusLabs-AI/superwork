@@ -1,57 +1,117 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, listOf, fmtTime } from '../api'
+import { api, listOf, fmtTime, getActiveSpaceId } from '../api'
 import { Alert, Badge, Field, Modal, StatusBadge, toast } from '../ui'
+import Icon from '../icons'
 
-const KIND_LABEL = { standard: '标准', workflow: '单工作流', agent: 'Agent', multi_agent: '多 Agent', claw: 'Claw 等价' }
+const MODES = [
+  { key: 'standard', label: '标准', desc: '模型 + 提示词 + 知识库 + 显式挂载工具，无沙箱，回复稳定' },
+  { key: 'workflow', label: '单工作流', desc: '指定已发布 workflow 响应所有对话，确定性流程' },
+  { key: 'agent', label: 'Agent', desc: '自主规划、工具调用、写操作审批' },
+  { key: 'multi_agent', label: '多 Agent', desc: '主控 Agent 委派子 Agent（≤20）协同' },
+  { key: 'claw', label: 'Claw 等价', desc: '本地沙箱 + 内置工具 Read/Write/Edit/Glob/Grep/Bash' },
+]
+const KIND_LABEL = Object.fromEntries(MODES.map((m) => [m.key, m.label]))
 
 export default function Apps() {
   const qc = useQueryClient()
   const nav = useNavigate()
-  const apps = useQuery({ queryKey: ['apps'], queryFn: () => api('/apps') })
+  const [spaceId] = useState(getActiveSpaceId())
+  const apps = useQuery({ queryKey: ['apps', spaceId], queryFn: () => api('/apps' + (spaceId ? `?space_id=${spaceId}` : '')), refetchInterval: 8000 })
   const workflows = useQuery({ queryKey: ['callables', 'workflow'], queryFn: () => api('/callables?kind=workflow') })
   const agents = useQuery({ queryKey: ['callables', 'agent'], queryFn: () => api('/callables?kind=agent') })
+  const [status, setStatus] = useState('')
+  const [kindF, setKindF] = useState('')
+  const [q, setQ] = useState('')
   const [show, setShow] = useState(false)
   const [err, setErr] = useState('')
-  const [form, setForm] = useState({ key: '', name: '', description: '', kind: 'standard', callable_ref: '', prompt: '', welcome: '你好，请问有什么可以帮你？', model: '' })
+  const [submitting, setSubmitting] = useState(false)
+  const EMPTY = { key: '', name: '', description: '', kind: 'standard', callable_ref: '', prompt: '', welcome: '你好，请问有什么可以帮你？', model: '' }
+  const [form, setForm] = useState(EMPTY)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
-  const refs = form.kind === 'workflow' ? listOf(workflows.data) : form.kind === 'agent' ? listOf(agents.data) : []
+  const refs = form.kind === 'workflow' ? listOf(workflows.data) : listOf(agents.data)
+  const needsRef = form.kind !== 'standard'
+
+  useEffect(() => { if (!show) { setErr('') } }, [show])
+
+  const openCreate = (kind = 'standard') => { setForm({ ...EMPTY, kind }); setErr(''); setShow(true) }
 
   const create = async (e) => {
     e.preventDefault(); setErr('')
+    if (!form.key.trim() || !form.name.trim()) { setErr('应用标识 key 与应用名称为必填'); return }
+    if (needsRef && !form.callable_ref) { setErr(`「${KIND_LABEL[form.kind]}」模式需要绑定已发布的 ${form.kind === 'workflow' ? '工作流' : 'Agent'}`); return }
+    setSubmitting(true)
     const config = { prompt: form.prompt, welcome: form.welcome, model: form.model, examples: [] }
     try {
-      const app = await api('/apps', { method: 'POST', body: { key: form.key, name: form.name, description: form.description, kind: form.kind, callable_ref: form.kind === 'standard' ? '' : form.callable_ref, config } })
+      const app = await api('/apps', { method: 'POST', body: { key: form.key.trim(), name: form.name.trim(), description: form.description, kind: form.kind, callable_ref: needsRef ? form.callable_ref : '', config } })
       toast('应用已创建')
-      setShow(false)
+      setShow(false); setForm(EMPTY)
       qc.invalidateQueries({ queryKey: ['apps'] })
       nav(`/apps/${app.id}`)
-    } catch (e2) { setErr(e2.message) }
+    } catch (e2) { setErr(e2.message) } finally { setSubmitting(false) }
   }
+
+  const all = listOf(apps.data)
+  const list = all.filter((a) => (!status || a.status === status) && (!kindF || a.kind === kindF) && (!q.trim() || (a.name + a.key + (a.description || '')).toLowerCase().includes(q.trim().toLowerCase())))
 
   return (
     <div>
       <div className="page-head">
-        <div><h1>应用开发</h1><p>应用是交付单元：引用 workflow / agent / skill / 知识库 / 连接器，发布走下架审批。</p></div>
-        <button className="btn btn-primary" onClick={() => setShow(true)}>新建应用</button>
+        <div>
+          <h1>应用开发</h1>
+          <p>应用是交付单元：引用 Workflow / Agent / Skill / 知识库 / 连接器，按模式编排；草稿自动保存，发布与下架走审批。</p>
+        </div>
+        <div className="actions">
+          <Link className="btn" to="/templates"><Icon name="template" size={15} />应用模板</Link>
+          <button className="btn btn-primary" onClick={() => openCreate('standard')}><Icon name="plus" size={15} />新建应用</button>
+        </div>
       </div>
-      <div className="card">
-        {listOf(apps.data).length === 0 ? <div className="empty">还没有应用，点击右上角「新建应用」或从「应用模板」安装。</div> : (
+
+      <div className="filters">
+        <div className="seg">
+          {[['', '全部'], ['published', '已发布'], ['draft', '草稿'], ['archived', '已下架']].map(([v, l]) => (
+            <button key={v} className={status === v ? 'active' : ''} onClick={() => setStatus(v)}>{l}{v === '' ? ` ${all.length}` : ` ${all.filter((a) => a.status === v).length}`}</button>
+          ))}
+        </div>
+        <select className="input" style={{ width: 140 }} value={kindF} onChange={(e) => setKindF(e.target.value)}>
+          <option value="">全部模式</option>
+          {MODES.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+        </select>
+        <div className="spacer" />
+        <div className="search-box">
+          <Icon name="search" size={14} />
+          <input className="input" placeholder="搜索应用名称 / 标识" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+      </div>
+
+      <div className="card" style={{ padding: '4px 0 0' }}>
+        {list.length === 0 ? (
+          <div className="empty" style={{ padding: '44px 16px' }}>
+            <Icon name="apps" size={34} />
+            <div style={{ marginBottom: 12 }}>{all.length === 0 ? '还没有应用，选择一种模式开始创建' : '没有符合筛选条件的应用'}</div>
+            {all.length === 0 && <button className="btn btn-primary" onClick={() => openCreate('standard')}><Icon name="plus" size={15} />新建应用</button>}
+          </div>
+        ) : (
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>名称</th><th>标识</th><th>模式</th><th>绑定</th><th>状态</th><th>待发布</th><th>更新时间</th><th></th></tr></thead>
+              <thead><tr><th>应用</th><th>模式</th><th>绑定可调用体</th><th>状态</th><th>发布状态</th><th>更新时间</th><th style={{ width: 150 }}>操作</th></tr></thead>
               <tbody>
-                {listOf(apps.data).map((a) => (
+                {list.map((a) => (
                   <tr key={a.id}>
-                    <td><Link to={`/apps/${a.id}`} style={{ fontWeight: 600 }}>{a.name}</Link><div className="small muted">{a.description}</div></td>
-                    <td className="mono small">{a.key}</td>
+                    <td>
+                      <Link to={`/apps/${a.id}`} style={{ fontWeight: 600 }}>{a.name}</Link>
+                      <div className="cell-sub"><span className="mono">{a.key}</span>{a.description ? ` · ${a.description}` : ''}</div>
+                    </td>
                     <td><Badge tone="info">{KIND_LABEL[a.kind] || a.kind}</Badge></td>
-                    <td className="mono small">{a.callable_ref || '-'}</td>
+                    <td className="mono small">{a.callable_ref || <span className="muted">—</span>}</td>
                     <td><StatusBadge status={a.status} /></td>
-                    <td>{a.has_pending_diff ? <Badge tone="warn">有变更</Badge> : <Badge tone="ok">无变更</Badge>}</td>
+                    <td>{a.has_pending_diff ? <Badge tone="warn">有未发布变更</Badge> : <Badge tone="ok">与发布一致</Badge>}</td>
                     <td className="small muted">{fmtTime(a.updated_at)}</td>
-                    <td><Link className="btn btn-sm" to={`/apps/${a.id}`}>打开编辑器</Link></td>
+                    <td className="actions-cell">
+                      <Link className="btn btn-sm btn-primary" to={`/apps/${a.id}`}>打开编辑器</Link>{' '}
+                      <Link className="btn btn-sm" to="/portal">门户</Link>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -60,44 +120,51 @@ export default function Apps() {
         )}
       </div>
 
-      <Modal title="新建应用" onClose={() => setShow(false)}>
-        {err && <Alert kind="error">{err}</Alert>}
-        <form onSubmit={create} style={{ marginTop: 10 }}>
-          <div className="form-row">
-            <Field label="应用标识 key"><input className="input" value={form.key} onChange={set('key')} placeholder="如 contract-assistant" required /></Field>
-            <Field label="应用名称"><input className="input" value={form.name} onChange={set('name')} placeholder="如 合同审查助手" required /></Field>
-          </div>
-          <Field label="描述"><input className="input" value={form.description} onChange={set('description')} /></Field>
-          <div className="form-row">
-            <Field label="应用模式">
-              <select className="input" value={form.kind} onChange={set('kind')}>
-                <option value="standard">标准（模型 + 提示词 + 知识库）</option>
-                <option value="workflow">单工作流（指定 workflow 响应）</option>
-                <option value="agent">Agent（自主规划 + 工具调用）</option>
-                <option value="multi_agent">多 Agent（子代理委派）</option>
-                <option value="claw">Claw 等价（本地沙箱）</option>
-              </select>
-            </Field>
-            {form.kind !== 'standard' && (
-              <Field label="绑定可调用体（已发布）">
-                <select className="input" value={form.callable_ref} onChange={set('callable_ref')} required>
-                  <option value="">请选择 {form.kind === 'workflow' ? '工作流' : 'Agent'}</option>
-                  {refs.map((c) => <option key={c.id} value={c.ref}>{c.ref} · {c.title || c.key}</option>)}
+      {show && (
+        <Modal title="新建应用" onClose={() => setShow(false)} wide>
+          {err && <Alert kind="error">{err}</Alert>}
+          <form onSubmit={create} style={{ marginTop: 6 }}>
+            <div className="field">
+              <label>应用模式</label>
+              <div className="mode-grid">
+                {MODES.map((m) => (
+                  <button type="button" key={m.key} className={`mode-card ${form.kind === m.key ? 'active' : ''}`} onClick={() => setForm({ ...form, kind: m.key, callable_ref: '' })}>
+                    <div className="m-title">{m.label}{form.kind === m.key && <Icon name="check" size={14} style={{ color: 'var(--brand)' }} />}</div>
+                    <div className="m-desc">{m.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="form-row" style={{ marginTop: 14 }}>
+              <Field label="应用标识 key" hint="租户内唯一，仅字母数字 _ . -"><input className="input" value={form.key} onChange={set('key')} placeholder="如 contract-assistant" required /></Field>
+              <Field label="应用名称"><input className="input" value={form.name} onChange={set('name')} placeholder="如 合同审查助手" required /></Field>
+            </div>
+            <Field label="描述"><input className="input" value={form.description} onChange={set('description')} placeholder="简要说明应用用途" /></Field>
+            {needsRef && (
+              <Field label={`绑定可调用体（已发布 ${form.kind === 'workflow' ? '工作流' : 'Agent'}）`} hint={form.kind === 'claw' ? 'Claw 模式需绑定在 Agent 管理中声明了 builtin_tools 的 Agent' : form.kind === 'multi_agent' ? '多 Agent 模式需绑定声明了 sub_agents 的 Agent' : '发布前校验要求该 callable 已发布'}>
+                <select className="input" value={form.callable_ref} onChange={set('callable_ref')}>
+                  <option value="">请选择</option>
+                  {refs.map((c) => <option key={c.id} value={c.ref}>{c.ref} · {c.title || c.key}（v{c.current_version}）</option>)}
                 </select>
+                {refs.length === 0 && <span className="hint" style={{ color: 'var(--warning)' }}>暂无可用的{form.kind === 'workflow' ? '工作流' : ' Agent'}，请先到「{form.kind === 'workflow' ? '工作流编排 / Agent 管理' : 'Agent 管理'}」创建并发布。</span>}
               </Field>
             )}
-          </div>
-          <Field label="系统提示词" hint="标准模式生效；其余模式由绑定的 workflow/agent 决定"><textarea className="input" rows={4} value={form.prompt} onChange={set('prompt')} placeholder="你是企业知识助手，请用中文回答。" /></Field>
-          <div className="form-row">
-            <Field label="欢迎语（≤200 字）"><input className="input" value={form.welcome} onChange={set('welcome')} maxLength={200} /></Field>
-            <Field label="模型（可选）" hint="留空使用租户默认 chat 模型"><input className="input" value={form.model} onChange={set('model')} placeholder="如 deepseek-chat / mock-chat" /></Field>
-          </div>
-          <div className="modal-actions">
-            <button type="button" className="btn" onClick={() => setShow(false)}>取消</button>
-            <button className="btn btn-primary">创建并进入编辑器</button>
-          </div>
-        </form>
-      </Modal>
+            {form.kind === 'standard' && (
+              <>
+                <Field label="系统提示词" hint="标准模式生效；其余模式由绑定的 workflow / agent 决定"><textarea className="input" rows={4} value={form.prompt} onChange={set('prompt')} placeholder="你是企业知识助手，仅依据知识库回答并引用来源。" /></Field>
+                <div className="form-row">
+                  <Field label="欢迎语（≤200 字）"><input className="input" value={form.welcome} onChange={set('welcome')} maxLength={200} /></Field>
+                  <Field label="模型（可选）" hint="留空使用租户默认 chat 模型"><input className="input" value={form.model} onChange={set('model')} placeholder="如 deepseek-chat / mock-chat" /></Field>
+                </div>
+              </>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setShow(false)}>取消</button>
+              <button className="btn btn-primary" disabled={submitting}>{submitting ? '创建中...' : '创建并进入编辑器'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   )
 }

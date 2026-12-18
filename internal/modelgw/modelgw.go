@@ -19,7 +19,9 @@ import (
 	"github.com/google/uuid"
 
 	"superwork/internal/apperr"
+	"superwork/internal/cache"
 	"superwork/internal/credential"
+	"superwork/internal/safety"
 	"superwork/internal/store"
 )
 
@@ -110,13 +112,18 @@ type ChatRequest struct {
 }
 
 type Service struct {
-	st   *store.Store
-	cred *credential.Service
-	hc   *http.Client
+	st     *store.Store
+	cred   *credential.Service
+	hc     *http.Client
+	cache  *cache.Client
+	safety *safety.Service
 
 	rateMu sync.Mutex
 	rates  map[uuid.UUID]*rateWindow
 }
+
+func (s *Service) SetCache(c *cache.Client)     { s.cache = c }
+func (s *Service) SetSafety(sf *safety.Service) { s.safety = sf }
 
 type rateWindow struct {
 	minute int64
@@ -302,13 +309,26 @@ func (s *Service) resolve(ctx context.Context, tenantID uuid.UUID, modelType, ke
 	return p, nil
 }
 
-func (s *Service) checkRate(p *Provider) error {
+func (s *Service) checkRate(ctx context.Context, p *Provider) error {
 	rpm := 0
-	if v, ok := p.RateLimits["rpm"].(float64); ok {
+	switch v := p.RateLimits["rpm"].(type) {
+	case float64:
 		rpm = int(v)
+	case int:
+		rpm = v
 	}
 	if rpm <= 0 {
 		return nil
+	}
+	// Prefer Valkey fixed-window counter; fall back to in-process window if cache is degraded.
+	if s.cache != nil {
+		minute := time.Now().Unix() / 60
+		if n, err := s.cache.IncrWindow(ctx, fmt.Sprintf("sw:rl:model:%s:%d", p.ID.String(), minute), time.Minute); err == nil {
+			if n > int64(rpm) {
+				return apperr.New(apperr.CodeModelRateLimit, "模型调用超过限频 RPM").WithDetails(map[string]any{"rpm": rpm})
+			}
+			return nil
+		}
 	}
 	now := time.Now().Unix() / 60
 	s.rateMu.Lock()
@@ -342,9 +362,64 @@ func (s *Service) Chat(ctx context.Context, tenantID uuid.UUID, key string, req 
 }
 
 func (s *Service) ChatWithProvider(ctx context.Context, p *Provider, req ChatRequest) (*ChatResponse, error) {
-	if err := s.checkRate(p); err != nil {
+	if err := s.checkRate(ctx, p); err != nil {
 		return nil, err
 	}
+	// Input content safety: block/mask according to tenant word list.
+	if s.safety != nil {
+		safeMsgs := make([]Message, len(req.Messages))
+		copy(safeMsgs, req.Messages)
+		for i := range safeMsgs {
+			if safeMsgs[i].Role == "tool" {
+				continue // tool output treated as untrusted data, filtered separately by caller if needed
+			}
+			switch c := safeMsgs[i].Content.(type) {
+			case string:
+				out, err := s.safety.Check(ctx, p.TenantID, c)
+				if err != nil {
+					return nil, err
+				}
+				safeMsgs[i].Content = out
+			case []any:
+				cp := make([]any, len(c))
+				for j, part := range c {
+					if m, ok := part.(map[string]any); ok {
+						if t, ok := m["text"].(string); ok {
+							out, err := s.safety.Check(ctx, p.TenantID, t)
+							if err != nil {
+								return nil, err
+							}
+							nm := map[string]any{}
+							for k, v := range m {
+								nm[k] = v
+							}
+							nm["text"] = out
+							cp[j] = nm
+							continue
+						}
+					}
+					cp[j] = part
+				}
+				safeMsgs[i].Content = cp
+			}
+		}
+		req.Messages = safeMsgs
+	}
+	resp, err := s.chatRaw(ctx, p, req)
+	if err != nil {
+		return nil, err
+	}
+	if s.safety != nil && resp != nil {
+		out, serr := s.safety.Check(ctx, p.TenantID, resp.Content)
+		if serr != nil {
+			return nil, serr
+		}
+		resp.Content = out
+	}
+	return resp, nil
+}
+
+func (s *Service) chatRaw(ctx context.Context, p *Provider, req ChatRequest) (*ChatResponse, error) {
 	if p.Kind == "mock" {
 		return mockChat(p, req)
 	}
@@ -674,6 +749,9 @@ func mockChat(p *Provider, req ChatRequest) (*ChatResponse, error) {
 		if lastTool == "" {
 			for _, t := range req.Tools {
 				n := strings.ToLower(t.Function.Name)
+				if strings.HasPrefix(n, "builtin__") {
+					continue // builtin sandbox tools are invoked only via explicit MOCK_TOOL script
+				}
 				if strings.Contains(n, "query") || strings.Contains(n, "search") || strings.Contains(n, "get") || strings.Contains(n, "read") {
 					args := map[string]any{}
 					if orderID != "" {
@@ -689,6 +767,9 @@ func mockChat(p *Provider, req ChatRequest) (*ChatResponse, error) {
 		// 2) write/create/ticket tool once
 		for _, t := range req.Tools {
 			n := strings.ToLower(t.Function.Name)
+			if strings.HasPrefix(n, "builtin__") {
+				continue // builtin write/bash are approval-gated and only used via script
+			}
 			if (strings.Contains(n, "create") || strings.Contains(n, "ticket") || strings.Contains(n, "write") || strings.Contains(n, "update")) && !usedTools[t.Function.Name] {
 				args := map[string]any{"order_id": orderID, "title": "自动创建工单：" + truncate(stripOrderNoise(lastUser), 40)}
 				if orderID == "" {

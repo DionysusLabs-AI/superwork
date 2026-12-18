@@ -95,6 +95,12 @@ services:
       SUPERWORK_LICENSE_PUBKEY: "${SUPERWORK_LICENSE_PUBKEY:-}"
       HTTP_ALLOWLIST: "${HTTP_ALLOWLIST:-host.docker.internal,superwork,docengine,localhost,127.0.0.1}"
       SUPERWORK_WORKERS: "${SUPERWORK_WORKERS:-4}"
+      SUPERWORK_DATA_DIR: "/data"
+      SUPERWORK_PACKS_DIR: "/app/packs"
+      SUPERWORK_ENABLE_BASH: "${SUPERWORK_ENABLE_BASH:-true}"
+      SUPERWORK_APPROVAL_ESCALATE_MIN: "${SUPERWORK_APPROVAL_ESCALATE_MIN:-30}"
+    volumes:
+      - sandboxdata:/data/sandbox
     ports:
       - "8080:8080"
       - "127.0.0.1:9090:9090"
@@ -122,3 +128,4 @@ services:
 volumes:
   pgdata:
   seaweeddata:
+  sandboxdata:

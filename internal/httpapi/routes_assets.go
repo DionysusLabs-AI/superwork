@@ -629,61 +629,10 @@ func (a *API) handleDecideApproval(c *gin.Context) {
 	if !bind(c, &in) {
 		return
 	}
-	p := principal(c)
-	ap, err := a.appr.Get(c.Request.Context(), p.TenantID, id)
+	updated, result, err := a.decideApprovalByID(c.Request.Context(), principal(c), id, in.Approve, in.Comment)
 	if err != nil {
 		a.fail(c, err)
 		return
-	}
-	// permission check against associated space
-	if ap.RunID != nil {
-		if r, rerr := a.runs.GetRun(c.Request.Context(), p.TenantID, *ap.RunID); rerr == nil {
-			if err := a.auth.OnSpace(c.Request.Context(), p, r.SpaceID, true); err != nil {
-				a.fail(c, err)
-				return
-			}
-		}
-	}
-	var payload map[string]any
-	_ = json.Unmarshal(ap.Payload, &payload)
-	var result any
-	updated, err := a.appr.Decide(c.Request.Context(), p.TenantID, id, p.UserID, in.Approve, in.Comment)
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	switch ap.Kind {
-	case "tool_write":
-		a.runs.HandleApprovalDecision(c.Request.Context(), updated)
-		if updated.RunID != nil {
-			result, _ = a.runs.GetRun(c.Request.Context(), p.TenantID, *updated.RunID)
-		}
-	case "app_publish":
-		if in.Approve {
-			appID, _ := uuid.Parse(fmt.Sprint(payload["app_id"]))
-			if appID == uuid.Nil {
-				a.fail(c, apperr.New(apperr.CodeValidation, "审批载荷缺少 app_id"))
-				return
-			}
-			app, perr := a.apps.PublishNow(c.Request.Context(), p.TenantID, appID, p.UserID, &updated.ID)
-			if perr != nil {
-				a.fail(c, perr)
-				return
-			}
-			result = app
-		}
-	case "app_archive":
-		if in.Approve {
-			appID, _ := uuid.Parse(fmt.Sprint(payload["app_id"]))
-			if appID != uuid.Nil {
-				app, perr := a.apps.ArchiveNow(c.Request.Context(), p.TenantID, appID, p.UserID, &updated.ID)
-				if perr != nil {
-					a.fail(c, perr)
-					return
-				}
-				result = app
-			}
-		}
 	}
 	a.audit(c, "approval.decide", "approval", updated.ID.String(), "ok", map[string]any{"approve": in.Approve, "kind": updated.Kind})
 	c.JSON(200, gin.H{"approval": updated, "result": result})

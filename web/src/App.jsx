@@ -4,6 +4,7 @@ import Layout from './Layout'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
 import Apps from './pages/Apps'
+import Agents from './pages/Agents'
 import AppEditor from './pages/AppEditor'
 import WorkflowEditor from './pages/WorkflowEditor'
 import Knowledge from './pages/Knowledge'
@@ -14,6 +15,9 @@ import RunDetail from './pages/RunDetail'
 import Approvals from './pages/Approvals'
 import Eval from './pages/Eval'
 import { Usage, Permissions, Ops, Audit } from './pages/Ops'
+import Billing from './pages/Billing'
+import ContentSafety from './pages/ContentSafety'
+import CloudDrive from './pages/CloudDrive'
 import Portal from './pages/Portal'
 
 function Protected({ children }) {
@@ -30,6 +34,7 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/apps" element={<Apps />} />
         <Route path="/apps/:id" element={<AppEditor />} />
+        <Route path="/agents" element={<Agents />} />
         <Route path="/workflows/:id" element={<WorkflowEditor />} />
         <Route path="/templates" element={<Templates />} />
         <Route path="/knowledge" element={<Knowledge />} />
@@ -37,6 +42,7 @@ export default function App() {
         <Route path="/tools" element={<Tools />} />
         <Route path="/models" element={<Models />} />
         <Route path="/memory" element={<Memory />} />
+        <Route path="/drive" element={<CloudDrive />} />
         <Route path="/credentials" element={<Credentials />} />
         <Route path="/prompts" element={<Prompts />} />
         <Route path="/runs" element={<Runs />} />
@@ -44,7 +50,9 @@ export default function App() {
         <Route path="/approvals" element={<Approvals />} />
         <Route path="/eval" element={<Eval />} />
         <Route path="/usage" element={<Usage />} />
+        <Route path="/billing" element={<Billing />} />
         <Route path="/permissions" element={<Permissions />} />
+        <Route path="/safety" element={<ContentSafety />} />
         <Route path="/ops" element={<Ops />} />
         <Route path="/audit" element={<Audit />} />
         <Route path="/portal" element={<Portal />} />

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
-import { api, fmtTime, listOf } from '../api'
+import { api, fmtTime, listOf, asObj } from '../api'
 import { Alert, EventList, Json, KV, StatusBadge, toast } from '../ui'
 
 const TERMINAL = ['succeeded', 'failed', 'cancelled']
@@ -29,11 +29,11 @@ export default function RunDetail() {
 
   const pending = listOf(apprQ.data).filter((a) => a.run_id === id)
   let output = null, errObj = null, usage = {}, budget = {}, input = {}
-  try { output = run.output ? JSON.parse(run.output) : null } catch {}
-  try { errObj = run.error ? JSON.parse(run.error) : null } catch {}
-  try { usage = JSON.parse(run.usage || '{}') } catch {}
-  try { budget = JSON.parse(run.budget || '{}') } catch {}
-  try { input = JSON.parse(run.input || '{}') } catch {}
+  output = asObj(run.output, null)
+  errObj = asObj(run.error, null)
+  usage = asObj(run.usage)
+  budget = asObj(run.budget)
+  input = asObj(run.input)
 
   const act = async (fn, okMsg) => {
     setBusy(true)
@@ -71,7 +71,7 @@ export default function RunDetail() {
             <div key={a.id} style={{ marginBottom: 10 }}>
               <div><b>{a.summary}</b></div>
               <div className="small muted">审批单 {a.id} · 策略 {a.policy} · 过期时间 {fmtTime(a.expires_at)}</div>
-              <div style={{ marginTop: 6 }}><Json value={JSON.parse(a.payload || '{}')} light /></div>
+              <div style={{ marginTop: 6 }}><Json value={asObj(a.payload)} light /></div>
             </div>
           ))}
           <div className="row" style={{ marginTop: 8 }}>

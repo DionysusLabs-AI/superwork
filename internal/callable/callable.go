@@ -20,6 +20,7 @@ import (
 	"superwork/internal/approval"
 	"superwork/internal/audit"
 	"superwork/internal/authz"
+	"superwork/internal/cache"
 	"superwork/internal/credential"
 	"superwork/internal/events"
 	"superwork/internal/identity"
@@ -27,6 +28,8 @@ import (
 	"superwork/internal/modelgw"
 	"superwork/internal/quota"
 	"superwork/internal/registry"
+	"superwork/internal/safety"
+	"superwork/internal/sandbox"
 	"superwork/internal/schemautil"
 	"superwork/internal/store"
 )
@@ -104,6 +107,9 @@ type Services struct {
 	PublicURL     string
 	Breaker       *Breaker
 	Invoker       *Invoker
+	Sandbox       *sandbox.Service
+	Cache         *cache.Client
+	Safety        *safety.Service
 }
 
 type Invoker struct {
@@ -130,6 +136,7 @@ type RunContext struct {
 	Emitter        *events.Emitter
 	Services       *Services
 	SaveCheckpoint func(ctx context.Context) error
+	Builtin        map[string]bool
 
 	mu        sync.Mutex
 	steps     int
@@ -243,6 +250,9 @@ func (inv *Invoker) Invoke(rc *RunContext, ref string, args map[string]any, opts
 	if args == nil {
 		args = map[string]any{}
 	}
+	if strings.HasPrefix(ref, "builtin://") {
+		return inv.invokeBuiltin(rc, strings.TrimPrefix(ref, "builtin://"), args, opts)
+	}
 	c, v, err := inv.Svc.Registry.Resolve(rc.Ctx, rc.TenantID, ref)
 	if err != nil {
 		return nil, err
@@ -349,6 +359,85 @@ func (inv *Invoker) audit(rc *RunContext, c *registry.Callable, action, result, 
 	})
 }
 
+// ---------- builtin sandbox tools (Claw-equivalent) ----------
+
+func builtinEffect(name string) string {
+	switch name {
+	case "write", "edit", "bash":
+		return "write"
+	default:
+		return "read"
+	}
+}
+
+// invokeBuiltin runs a confined sandbox tool (Read/Write/Edit/Glob/Grep/Bash) with the same
+// governance pipeline as registry tools: allowlist -> approval -> execute -> events/audit/usage.
+func (inv *Invoker) invokeBuiltin(rc *RunContext, name string, args map[string]any, opts InvokeOpts) (map[string]any, error) {
+	if strings.HasPrefix(name, "web_") {
+		return nil, apperr.New(apperr.CodeToolFailed, "离线版禁用联网内置工具 "+name)
+	}
+	if rc.Builtin == nil || !rc.Builtin[name] {
+		return nil, apperr.New(apperr.CodeAuthzDenied, "当前运行未启用内置工具 "+name)
+	}
+	if inv.Svc.Sandbox == nil {
+		return nil, apperr.New(apperr.CodeSandboxDisabled, "沙箱服务未初始化")
+	}
+	if err := rc.AddToolCall(); err != nil {
+		return nil, err
+	}
+	effect := builtinEffect(name)
+	callKey := opts.CallKey
+	if callKey == "" {
+		b, _ := json.Marshal(args)
+		sum := sha256.Sum256(b)
+		callKey = "builtin:" + name + ":" + hex.EncodeToString(sum[:8])
+	}
+	if err := rc.CheckToolLoop(callKey, args); err != nil {
+		return nil, err
+	}
+	ref := "builtin://" + name
+	summary := "调用内置工具 " + name + "（" + effect + "）"
+	rc.Emit(events.ToolRequested, map[string]any{"callable": ref, "builtin": true, "args": args, "depth": rc.Depth, "effect": effect})
+	if effect == "write" {
+		ap, err := inv.Svc.Approvals.FindByCall(rc.Ctx, rc.RunID, callKey)
+		if err != nil {
+			return nil, err
+		}
+		if ap == nil {
+			ap, err = inv.Svc.Approvals.RequestTool(rc.Ctx, rc.TenantID, rc.RunID, opts.NodeID, callKey, ref, "risk_based", summary, map[string]any{"callable": ref, "args": args, "effect": effect}, rc.UserID)
+			if err != nil {
+				return nil, err
+			}
+			rc.Emit(events.ApprovalRequired, map[string]any{"approval_id": ap.ID, "callable": ref, "args_summary": summarize(args), "node_id": opts.NodeID})
+			_ = rc.Checkpoint()
+			return nil, &ApprovalPendingError{ApprovalID: ap.ID, Key: callKey, NodeID: opts.NodeID, Summary: summary}
+		}
+		switch ap.Status {
+		case "approved":
+		case "rejected":
+			return nil, apperr.New(apperr.CodeApprovalRejected, "审批被驳回")
+		case "expired":
+			return nil, apperr.New(apperr.CodeApprovalExpired, "审批已超时")
+		default:
+			return nil, &ApprovalPendingError{ApprovalID: ap.ID, Key: callKey, NodeID: opts.NodeID, Summary: summary}
+		}
+	}
+	out, err := inv.Svc.Sandbox.Execute(rc.Ctx, rc.TenantID, rc.AppID, rc.RunID, name, args)
+	if err != nil {
+		rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "error": err.Error()})
+		return nil, err
+	}
+	if cmd, ok := out["command"]; ok {
+		_ = cmd
+	}
+	inv.recordUsage(rc, &registry.Callable{Key: "builtin." + name, Ref: ref}, "tool_calls", 1)
+	if inv.Svc.Audit != nil {
+		_ = inv.Svc.Audit.Log(rc.Ctx, audit.LogInput{TenantID: rc.TenantID, Actor: rc.UserID.String(), ActorType: "agent", Action: "tool.invoke", Resource: "builtin", ResourceID: ref, Result: "ok", RunID: &rc.RunID, Meta: map[string]any{"args_summary": summarize(args)}})
+	}
+	rc.Emit(events.ToolResult, map[string]any{"callable": ref, "builtin": true, "result_summary": summarize(out), "depth": rc.Depth})
+	return out, nil
+}
+
 // ---------- tools ----------
 
 func approvalRequired(effect, mode string) bool {
@@ -409,6 +498,15 @@ func (inv *Invoker) executeTool(rc *RunContext, c *registry.Callable, v *registr
 		}
 	}
 
+	// Valkey fixed-window tool rate limit (limits.rpm)
+	if lim, ok := spec["limits"].(map[string]any); ok && inv.Svc.Cache != nil {
+		if rpm, ok := lim["rpm"].(float64); ok && rpm > 0 {
+			minute := time.Now().Unix() / 60
+			if n, rerr := inv.Svc.Cache.IncrWindow(rc.Ctx, fmt.Sprintf("sw:rl:tool:%s:%d", c.ID.String(), minute), time.Minute); rerr == nil && n > int64(rpm) {
+				return nil, apperr.New(apperr.CodeToolRateLimit, "工具调用超过限频 RPM").WithDetails(map[string]any{"rpm": rpm})
+			}
+		}
+	}
 	// circuit breaker
 	if inv.Svc.Breaker != nil && inv.Svc.Breaker.Open(c.Ref) {
 		return inv.toolFallback(rc, c, spec, args, apperr.New(apperr.CodeToolFailed, "工具处于熔断状态"))

@@ -774,6 +774,24 @@ func (a *API) handleAddTrigger(c *gin.Context) {
 	c.JSON(201, gin.H{"id": tid})
 }
 
+func (a *API) handleDeleteTrigger(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	tid, ok := parseID(c, "tid")
+	if !ok {
+		return
+	}
+	p := principal(c)
+	if err := a.apps.DeleteTrigger(c.Request.Context(), p, id, tid); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "app.trigger.delete", "app", id.String(), "ok", map[string]any{"trigger_id": tid})
+	c.JSON(200, gin.H{"ok": true})
+}
+
 func (a *API) handleAppOps(c *gin.Context) {
 	id, ok := parseID(c, "id")
 	if !ok {

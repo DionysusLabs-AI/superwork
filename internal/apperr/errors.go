@@ -30,6 +30,8 @@ const (
 	CodePackRequires       = "E_PACK_REQUIRES"
 	CodePackSignature      = "E_PACK_SIGNATURE"
 	CodeSandboxDisabled    = "E_SANDBOX_DISABLED"
+	CodeSafetyBlocked      = "E_SAFETY_BLOCKED"
+	CodeToolRateLimit      = "E_TOOL_RATE_LIMITED"
 	CodeToolFailed         = "E_TOOL_FAILED"
 	CodeInternal           = "E_INTERNAL"
 )
@@ -86,7 +88,7 @@ func httpStatus(code string) int {
 		return 401
 	case CodeForbidden, CodeAuthzDenied, CodeLicenseLimit, CodePackSignature:
 		return 403
-	case CodeValidation, CodeSchema, CodePackRequires:
+	case CodeValidation, CodeSchema, CodePackRequires, CodeSafetyBlocked:
 		return 400
 	case CodeNotFound:
 		return 404
@@ -98,7 +100,7 @@ func httpStatus(code string) int {
 		return 402
 	case CodeModelUnavailable, CodeModelToolUnsupport:
 		return 503
-	case CodeModelRateLimit:
+	case CodeModelRateLimit, CodeToolRateLimit:
 		return 429
 	default:
 		return 500

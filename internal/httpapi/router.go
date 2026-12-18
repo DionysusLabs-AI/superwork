@@ -20,6 +20,7 @@ func (a *API) RegisterRoutes(r *gin.Engine) {
 
 	v1 := r.Group("/api/v1")
 	v1.POST("/auth/login", a.handleLogin)
+	v1.POST("/hooks/:app/:trigger", a.handleWebhook)
 
 	// Public-ish read-only endpoints that still require auth are under the authed group.
 	g := v1.Group("")
@@ -28,6 +29,10 @@ func (a *API) RegisterRoutes(r *gin.Engine) {
 		g.GET("/auth/me", a.handleMe)
 		g.POST("/auth/refresh", a.handleRefresh)
 		g.POST("/api-keys", a.handleCreateAPIKey)
+		g.GET("/api-keys", a.handleListAPIKeys)
+		g.DELETE("/api-keys/:id", a.handleDeleteAPIKey)
+		g.GET("/notifications", a.handleNotifications)
+		g.GET("/roles", a.handleListRoles)
 
 		g.GET("/spaces", a.handleListSpaces)
 		g.POST("/spaces", a.handleCreateSpace)
@@ -67,6 +72,7 @@ func (a *API) RegisterRoutes(r *gin.Engine) {
 		g.GET("/approvals", a.handleListApprovals)
 		g.GET("/approvals/:id", a.handleGetApproval)
 		g.POST("/approvals/:id/decide", a.handleDecideApproval)
+		g.POST("/approvals/batch-decide", a.handleBatchDecideApprovals)
 
 		// sessions & portal
 		g.GET("/sessions", a.handleListSessions)
@@ -88,6 +94,21 @@ func (a *API) RegisterRoutes(r *gin.Engine) {
 		g.DELETE("/documents/:id", a.handleDeleteDocument)
 		g.POST("/knowledge/search", a.handleKnowledgeSearch)
 
+		// drive (云盘)
+		g.GET("/drive/files", a.handleListDriveFiles)
+		g.POST("/drive/files", a.handleUploadDriveFile)
+		g.GET("/drive/files/:id/download", a.handleDownloadDriveFile)
+		g.DELETE("/drive/files/:id", a.handleDeleteDriveFile)
+
+		// content safety / builtin tools / pack catalog
+		g.GET("/safety/words", a.handleListSafetyWords)
+		g.POST("/safety/words", a.handleAddSafetyWord)
+		g.DELETE("/safety/words/:id", a.handleDeleteSafetyWord)
+		g.POST("/safety/check", a.handleSafetyCheck)
+		g.GET("/builtin-tools", a.handleBuiltinTools)
+		g.GET("/packs/catalog", a.handlePackCatalog)
+		g.POST("/packs/catalog/:key/install", a.handleInstallCatalogPack)
+
 		// models
 		g.GET("/model-providers", a.handleListProviders)
 		g.POST("/model-providers", a.handleCreateProvider)
@@ -106,6 +127,7 @@ func (a *API) RegisterRoutes(r *gin.Engine) {
 		g.GET("/apps/:id/diff", a.handleDiffApp)
 		g.POST("/apps/:id/publish", a.handlePublishApp)
 		g.POST("/apps/:id/archive", a.handleArchiveApp)
+		g.POST("/apps/:id/optimize-prompt", a.handleOptimizePrompt)
 		g.POST("/apps/:id/debug", a.handleDebugApp)
 		g.GET("/apps/:id/publications", a.handleAppPublications)
 		g.GET("/apps/:id/workflows", a.handleListAppWorkflows)
@@ -116,6 +138,7 @@ func (a *API) RegisterRoutes(r *gin.Engine) {
 		g.POST("/apps/:id/channels", a.handleAddChannel)
 		g.GET("/apps/:id/triggers", a.handleListTriggers)
 		g.POST("/apps/:id/triggers", a.handleAddTrigger)
+		g.DELETE("/apps/:id/triggers/:tid", a.handleDeleteTrigger)
 		g.GET("/apps/:id/ops", a.handleAppOps)
 		g.GET("/templates", a.handleListTemplates)
 		g.POST("/templates/:key/install", a.handleInstallTemplate)
@@ -147,6 +170,8 @@ func (a *API) RegisterRoutes(r *gin.Engine) {
 		g.GET("/usage/summary", a.handleUsageSummary)
 		g.GET("/audit", a.handleAuditList)
 		g.GET("/audit/verify", a.handleAuditVerify)
+		g.GET("/audit/report", a.handleAuditReport)
+		g.GET("/audit/export", a.handleAuditExport)
 		g.GET("/logs/operations", a.handleAuditList)
 		g.GET("/quota-policies", a.handleGetQuotaPolicies)
 		g.PUT("/quota-policies", a.handlePutQuotaPolicy)
@@ -239,6 +264,10 @@ func (a *API) handleReadyz(c *gin.Context) {
 		comp["docengine"] = map[string]any{"ok": resp.StatusCode < 300}
 	}
 	status := "ok"
+	if a.cache != nil {
+		vok := a.cache.Healthy(ctx)
+		comp["valkey"] = map[string]any{"ok": vok}
+	}
 	if !ready {
 		status = "unavailable"
 	}
@@ -269,7 +298,15 @@ func (a *API) handleMetrics(c *gin.Context) {
 	fmt.Fprintf(&b, "# HELP superwork_build_info Build information\n# TYPE superwork_build_info gauge\nsuperwork_build_info{version=%q} 1\n", Version)
 	fmt.Fprintf(&b, "# HELP superwork_http_requests_total Total HTTP requests handled\n# TYPE superwork_http_requests_total counter\nsuperwork_http_requests_total %d\n", atomic.LoadUint64(&a.reqCount))
 	fmt.Fprintf(&b, "# HELP superwork_runs Active runs\n# TYPE superwork_runs gauge\nsuperwork_runs_active %d\n", active)
+	valkeyUp := 0
+	if a.cache != nil {
+		if a.cache.Healthy(c.Request.Context()) {
+			valkeyUp = 1
+		}
+	}
 	fmt.Fprintf(&b, "superwork_runs_total{status=\"succeeded\"} %d\nsuperwork_runs_total{status=\"failed\"} %d\nsuperwork_runs_total{status=\"all\"} %d\n", succeeded, failed, total)
+	// note: valkey_up reflects rate-limit cache health
+	fmt.Fprintf(&b, "# TYPE superwork_valkey_up gauge\nsuperwork_valkey_up %d\n", valkeyUp)
 	fmt.Fprintf(&b, "# TYPE superwork_tool_calls_total counter\nsuperwork_tool_calls_total %d\n# TYPE superwork_model_tokens_total counter\nsuperwork_model_tokens_total %d\n", toolCalls, tokens)
 	fmt.Fprintf(&b, "# TYPE superwork_license_mode gauge\nsuperwork_license_mode{require_license=\"%t\"} 1\n", a.cfg.RequireLicense)
 	c.Data(200, "text/plain; version=0.0.4; charset=utf-8", []byte(b.String()))

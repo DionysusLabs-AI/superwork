@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { fmtTime, shortId } from './api'
 
 export function Badge({ children, tone = 'muted' }) {
@@ -25,14 +25,14 @@ export function StatusBadge({ status }) {
   return <Badge tone={statusTone(status)}>{labels[status] || status}</Badge>
 }
 
-export function Modal({ title, onClose, children, wide }) {
+export function Modal({ title, onClose, children, wide, narrow }) {
   if (!title) return null
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.() }}>
-      <div className={`modal ${wide ? 'wide' : ''}`}>
-        <div className="row-between" style={{ marginBottom: 8 }}>
-          <h3 style={{ margin: 0 }}>{title}</h3>
-          <button className="btn btn-ghost btn-sm" onClick={onClose}>关闭</button>
+      <div className={`modal ${wide ? 'wide' : ''} ${narrow ? 'narrow' : ''}`}>
+        <div className="modal-head">
+          <h3>{title}</h3>
+          <button className="btn btn-ghost btn-sm btn-icon" onClick={onClose} aria-label="关闭">✕</button>
         </div>
         {children}
       </div>
@@ -76,18 +76,21 @@ export function KV({ items }) {
   )
 }
 
-let toastHandler = null
-export function setToastHandler(fn) { toastHandler = fn }
+let toastListener = null
+
 export function toast(msg, kind = 'ok') {
-  if (toastHandler) toastHandler({ msg, kind, id: Date.now() })
+  if (toastListener) toastListener({ msg, kind, id: Date.now() + Math.random() })
 }
 
 export function ToastHost() {
   const [items, setItems] = useState([])
-  setToastHandler((t) => {
-    setItems((prev) => [...prev, t])
-    setTimeout(() => setItems((prev) => prev.filter((x) => x.id !== t.id)), 4200)
-  })
+  useEffect(() => {
+    toastListener = (t) => {
+      setItems((prev) => [...prev.slice(-2), t])
+      setTimeout(() => setItems((prev) => prev.filter((x) => x.id !== t.id)), 3600)
+    }
+    return () => { toastListener = null }
+  }, [])
   return (
     <>
       {items.map((t) => (

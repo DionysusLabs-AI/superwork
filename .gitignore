@@ -39,3 +39,7 @@ docengine/wheels/*
 .vscode/
 .DS_Store
 Thumbs.db
+
+# ui screenshots
+web/.shots/
+e2e/shots/

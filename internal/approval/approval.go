@@ -30,6 +30,7 @@ type Approval struct {
 	DecideComment string          `json:"decide_comment"`
 	ExpiresAt     *time.Time      `json:"expires_at,omitempty"`
 	DecidedAt     *time.Time      `json:"decided_at,omitempty"`
+	EscalatedAt   *time.Time      `json:"escalated_at,omitempty"`
 	CreatedAt     time.Time       `json:"created_at"`
 }
 
@@ -45,12 +46,12 @@ func New(st *store.Store, ttl time.Duration) *Service {
 	return &Service{st: st, ttl: ttl}
 }
 
-const cols = `id,tenant_id,run_id,node_id,tool_call_id,kind,policy,resource_type,resource_id,summary,payload,status,requested_by,decided_by,decide_comment,expires_at,decided_at,created_at`
+const cols = `id,tenant_id,run_id,node_id,tool_call_id,kind,policy,resource_type,resource_id,summary,payload,status,requested_by,decided_by,decide_comment,expires_at,decided_at,escalated_at,created_at`
 
 func scan(row interface{ Scan(...any) error }) (*Approval, error) {
 	var a Approval
 	var payload []byte
-	err := row.Scan(&a.ID, &a.TenantID, &a.RunID, &a.NodeID, &a.ToolCallID, &a.Kind, &a.Policy, &a.ResourceType, &a.ResourceID, &a.Summary, &payload, &a.Status, &a.RequestedBy, &a.DecidedBy, &a.DecideComment, &a.ExpiresAt, &a.DecidedAt, &a.CreatedAt)
+	err := row.Scan(&a.ID, &a.TenantID, &a.RunID, &a.NodeID, &a.ToolCallID, &a.Kind, &a.Policy, &a.ResourceType, &a.ResourceID, &a.Summary, &payload, &a.Status, &a.RequestedBy, &a.DecidedBy, &a.DecideComment, &a.ExpiresAt, &a.DecidedAt, &a.EscalatedAt, &a.CreatedAt)
 	if err != nil {
 		return nil, err
 	}

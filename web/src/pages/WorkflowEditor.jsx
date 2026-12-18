@@ -137,10 +137,9 @@ export default function WorkflowEditor() {
       {msg && <Alert kind="ok">{msg}</Alert>}
       {err && <Alert kind="error">{err}</Alert>}
 
-      <div className="card" style={{ padding: 14 }}>
-        <div className="row" style={{ alignItems: 'flex-start' }}>
-          <div style={{ minWidth: 190 }}>
-            <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>节点面板</div>
+      <div className="wf-layout">
+          <div className="wf-panel">
+            <div className="section-title">节点面板</div>
             {Object.entries(groups).map(([gname, items]) => (
               <div key={gname} style={{ marginBottom: 8 }}>
                 <div className="small muted" style={{ marginBottom: 3 }}>{gname}</div>
@@ -150,15 +149,15 @@ export default function WorkflowEditor() {
               </div>
             ))}
           </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div>
             <div className="canvas-wrap">
               <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect} onNodeClick={(_, n) => setSelected(n.id)} onPaneClick={() => setSelected(null)} fitView>
-                <Background /><Controls /><MiniMap />
+                <Background /><Controls /><MiniMap style={{ width: 130, height: 84 }} />
               </ReactFlow>
             </div>
           </div>
-          <div style={{ width: 300 }}>
-            <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>节点配置</div>
+          <div className="wf-panel wf-config">
+            <div className="section-title">节点配置</div>
             {!selNode ? <div className="small muted">点击画布节点进行编辑。拖拽节点调整位置，从节点边缘拖到另一节点连线。</div> : (
               <div className="stack" style={{ gap: 10 }}>
                 <Field label="节点 ID"><input className="input" value={selNode.id} disabled /></Field>
@@ -175,7 +174,6 @@ export default function WorkflowEditor() {
               </div>
             )}
           </div>
-        </div>
       </div>
 
       <div className="grid grid-2">

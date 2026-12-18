@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { api, fmtTime, listOf, waitRun } from '../api'
+import { api, fmtTime, listOf, waitRun, asObj } from '../api'
 import { Alert, Badge, Empty, toast } from '../ui'
+
+const KIND_LABEL = { standard: '标准', workflow: '单工作流', agent: 'Agent', multi_agent: '多 Agent', claw: 'Claw 等价' }
 
 export default function Portal() {
   const qc = useQueryClient()
@@ -38,7 +40,7 @@ export default function Portal() {
       const r = await api(`/portal/sessions/${session.id}/messages`, { method: 'POST', body: { text: q } })
       const done = await waitRun(r.run.id, 60000)
       if (done.status === 'succeeded') {
-        let out = {}; try { out = JSON.parse(done.output || '{}') } catch {}
+        const out = asObj(done.output)
         setMsgs((m) => [...m, { role: 'assistant', text: out.content || out.reply || out.text || JSON.stringify(out), citations: out.citations }])
       } else if (done.status === 'waiting_approval' || done.status === 'waiting_input') {
         setNotice({ runId: done.id, status: done.status })
@@ -59,7 +61,7 @@ export default function Portal() {
         <div className="grid grid-3">
           {listOf(apps.data).map((a) => (
             <div key={a.id} className="card">
-              <div className="row-between"><b style={{ fontSize: 17 }}>{a.name}</b><Badge tone="info">{a.kind}</Badge></div>
+              <div className="row-between"><b style={{ fontSize: 17 }}>{a.name}</b><Badge tone="info">{KIND_LABEL[a.kind] || a.kind}</Badge></div>
               <div className="small muted" style={{ margin: '6px 0 10px' }}>{a.description || '已发布应用'}</div>
               <div className="small muted">v{a.version} · {a.welcome || '你好'}</div>
               <button className="btn btn-primary" style={{ marginTop: 12 }} onClick={() => startChat(a)}>开始对话</button>

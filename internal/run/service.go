@@ -174,6 +174,11 @@ func (s *Service) CreateRun(ctx context.Context, p *identity.Principal, in Creat
 	if spaceID == uuid.Nil {
 		return nil, apperr.New(apperr.CodeValidation, "无法确定运行空间")
 	}
+	if s.svc != nil && s.svc.Quota != nil {
+		if err := s.svc.Quota.CheckRunAllowed(ctx, p.TenantID); err != nil {
+			return nil, err
+		}
+	}
 	budget := callable.DefaultBudget()
 	if in.Budget != nil {
 		budget = callable.MergeBudget(budget, *in.Budget)

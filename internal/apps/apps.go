@@ -323,8 +323,21 @@ func (s *Service) Validate(ctx context.Context, tenantID, id uuid.UUID) ([]Valid
 	if a.Kind == "workflow" || a.Kind == "agent" || a.Kind == "multi_agent" || a.Kind == "claw" {
 		if a.CallableRef == "" {
 			add("callable_ref", apperr.CodeValidation, "该模式必须绑定 callable_ref")
-		} else if _, _, err := s.reg.Resolve(ctx, tenantID, a.CallableRef); err != nil {
+		} else if call, ver, err := s.reg.Resolve(ctx, tenantID, a.CallableRef); err != nil {
 			add("callable_ref", apperr.CodeVersionConflict, "绑定的 callable 不可用: "+err.Error())
+		} else if a.Kind == "workflow" && call.Kind != "workflow" {
+			add("callable_ref", apperr.CodeValidation, "workflow 模式必须绑定 workflow:// 工作流")
+		} else if (a.Kind == "agent" || a.Kind == "multi_agent" || a.Kind == "claw") && call.Kind != "agent" {
+			add("callable_ref", apperr.CodeValidation, a.Kind+" 模式必须绑定 agent:// Agent")
+		} else {
+			var spec map[string]any
+			_ = json.Unmarshal(ver.Spec, &spec)
+			if a.Kind == "claw" && len(stringListFromAny(spec["builtin_tools"])) == 0 {
+				add("callable_ref", apperr.CodeValidation, "Claw 模式绑定的 Agent 需要声明 builtin_tools")
+			}
+			if a.Kind == "multi_agent" && len(stringListFromAny(spec["sub_agents"])) == 0 {
+				add("callable_ref", apperr.CodeValidation, "多 Agent 模式绑定的 Agent 需要声明 sub_agents")
+			}
 		}
 	}
 	// enabled workflows bound to app must be published
@@ -559,7 +572,8 @@ func (s *Service) ListPublications(ctx context.Context, tenantID, id uuid.UUID) 
 
 func (s *Service) ListAppWorkflows(ctx context.Context, tenantID, appID uuid.UUID) ([]map[string]any, error) {
 	rows, err := s.st.Pool.Query(ctx, `SELECT w.id,w.workflow_id,w.name,w.description,w.tags,w.enabled,w.publish_state,w.updated_at, ww.id AS wid,
-		CASE WHEN ww.id IS NOT NULL THEN (SELECT c.current_version FROM callables c WHERE c.id=ww.id) ELSE 0 END AS ver
+		CASE WHEN ww.id IS NOT NULL THEN (SELECT c.current_version FROM callables c WHERE c.id=ww.id) ELSE 0 END AS ver,
+		CASE WHEN ww.id IS NOT NULL THEN (SELECT c.kind||'://'||c.key FROM callables c WHERE c.id=ww.id) ELSE '' END AS wref
 		FROM app_workflows w JOIN apps a ON a.id=w.app_id LEFT JOIN callables ww ON ww.id=w.workflow_id
 		WHERE w.app_id=$1 AND a.tenant_id=$2 ORDER BY w.created_at`, appID, tenantID)
 	if err != nil {
@@ -570,18 +584,18 @@ func (s *Service) ListAppWorkflows(ctx context.Context, tenantID, appID uuid.UUI
 	for rows.Next() {
 		var id, wid uuid.UUID
 		var wfID *uuid.UUID
-		var name, desc, state string
+		var name, desc, state, wref string
 		var tags []string
 		var enabled bool
 		var updated time.Time
 		var ver int
-		if err := rows.Scan(&id, &wfID, &name, &desc, &tags, &enabled, &state, &updated, &wid, &ver); err != nil {
+		if err := rows.Scan(&id, &wfID, &name, &desc, &tags, &enabled, &state, &updated, &wid, &ver, &wref); err != nil {
 			return nil, err
 		}
 		if tags == nil {
 			tags = []string{}
 		}
-		out = append(out, map[string]any{"id": id, "workflow_id": wfID, "name": name, "description": desc, "tags": tags, "enabled": enabled, "publish_state": state, "updated_at": updated, "current_version": ver})
+		out = append(out, map[string]any{"id": id, "workflow_id": wfID, "workflow_ref": wref, "name": name, "description": desc, "tags": tags, "enabled": enabled, "publish_state": state, "updated_at": updated, "current_version": ver})
 	}
 	return out, rows.Err()
 }
@@ -681,7 +695,7 @@ func (s *Service) DeleteAppWorkflow(ctx context.Context, p *identity.Principal, 
 // ---------- channels & triggers ----------
 
 func (s *Service) ListChannels(ctx context.Context, tenantID, appID uuid.UUID) ([]map[string]any, error) {
-	rows, err := s.st.Pool.Query(ctx, `SELECT c.id,c.kind,c.name,c.config,c.status,c.updated_at FROM app_channels c JOIN apps a ON a.id=c.app_id WHERE c.app_id=$1 AND a.tenant_id=$2 ORDER BY c.created_at`, appID, tenantID)
+	rows, err := s.st.Pool.Query(ctx, `SELECT c.id,c.kind,c.name,c.config,c.status,c.updated_at FROM app_channels c JOIN apps a ON a.id=c.app_id WHERE c.app_id=$1 AND a.tenant_id=$2 ORDER BY c.updated_at DESC`, appID, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -726,7 +740,7 @@ func (s *Service) AddChannel(ctx context.Context, p *identity.Principal, appID u
 }
 
 func (s *Service) ListTriggers(ctx context.Context, tenantID, appID uuid.UUID) ([]map[string]any, error) {
-	rows, err := s.st.Pool.Query(ctx, `SELECT t.id,t.kind,t.name,t.config,t.enabled,t.last_run_at,t.created_at FROM app_triggers t JOIN apps a ON a.id=t.app_id WHERE t.app_id=$1 AND a.tenant_id=$2 ORDER BY t.created_at`, appID, tenantID)
+	rows, err := s.st.Pool.Query(ctx, `SELECT t.id,t.kind,t.name,t.config,t.enabled,t.last_run_at,t.next_run_at,t.created_at FROM app_triggers t JOIN apps a ON a.id=t.app_id WHERE t.app_id=$1 AND a.tenant_id=$2 ORDER BY t.created_at`, appID, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -737,12 +751,12 @@ func (s *Service) ListTriggers(ctx context.Context, tenantID, appID uuid.UUID) (
 		var kind, name string
 		var cfg []byte
 		var enabled bool
-		var last *time.Time
+		var last, next *time.Time
 		var created time.Time
-		if err := rows.Scan(&id, &kind, &name, &cfg, &enabled, &last, &created); err != nil {
+		if err := rows.Scan(&id, &kind, &name, &cfg, &enabled, &last, &next, &created); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]any{"id": id, "kind": kind, "name": name, "config": json.RawMessage(cfg), "enabled": enabled, "last_run_at": last, "created_at": created})
+		out = append(out, map[string]any{"id": id, "kind": kind, "name": name, "config": json.RawMessage(cfg), "enabled": enabled, "last_run_at": last, "next_run_at": next, "created_at": created})
 	}
 	return out, rows.Err()
 }
@@ -768,6 +782,18 @@ func (s *Service) AddTrigger(ctx context.Context, p *identity.Principal, appID u
 	var id uuid.UUID
 	err = s.st.Pool.QueryRow(ctx, `INSERT INTO app_triggers(app_id,kind,name,config) VALUES ($1,$2,$3,$4) RETURNING id`, appID, kind, name, cj).Scan(&id)
 	return id, err
+}
+
+func (s *Service) DeleteTrigger(ctx context.Context, p *identity.Principal, appID, triggerID uuid.UUID) error {
+	a, err := s.GetApp(ctx, p.TenantID, appID)
+	if err != nil {
+		return err
+	}
+	if err := s.auth.OnSpace(ctx, p, a.SpaceID, true); err != nil {
+		return err
+	}
+	_, err = s.st.Pool.Exec(ctx, `DELETE FROM app_triggers WHERE id=$1 AND app_id=$2`, triggerID, appID)
+	return err
 }
 
 // ---------- templates ----------
@@ -941,3 +967,18 @@ func refList(v any) []string {
 }
 
 var _ = sort.Strings
+
+func stringListFromAny(v any) []string {
+	var out []string
+	if arr, ok := v.([]any); ok {
+		for _, x := range arr {
+			if s, ok := x.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	if arr, ok := v.([]string); ok {
+		out = append(out, arr...)
+	}
+	return out
+}

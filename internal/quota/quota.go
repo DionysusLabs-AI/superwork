@@ -55,6 +55,39 @@ func (s *Service) CheckTokens(ctx context.Context, tenantID uuid.UUID) error {
 	return nil
 }
 
+// CheckRunAllowed enforces max_runs on tenant day/month quota policies (0/absent = unlimited).
+func (s *Service) CheckRunAllowed(ctx context.Context, tenantID uuid.UUID) error {
+	rows, err := s.st.Pool.Query(ctx, `SELECT period, limits FROM quota_policies WHERE tenant_id=$1 AND scope='tenant'`, tenantID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var period string
+		var raw []byte
+		if err := rows.Scan(&period, &raw); err != nil {
+			continue
+		}
+		l, err := parseLimits(raw)
+		if err != nil || l.MaxRuns <= 0 {
+			continue
+		}
+		now := time.Now().UTC()
+		var start time.Time
+		if period == "day" {
+			start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		} else {
+			start = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+		}
+		var used int64
+		_ = s.st.Pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE tenant_id=$1 AND created_at >= $2`, tenantID, start).Scan(&used)
+		if used >= l.MaxRuns {
+			return apperr.New(apperr.CodeQuotaExceeded, "租户运行次数配额已用尽").WithDetails(map[string]any{"period": period, "limit": l.MaxRuns, "used": used})
+		}
+	}
+	return rows.Err()
+}
+
 type Limits struct {
 	MaxRuns   int64 `json:"max_runs"`
 	MaxTokens int64 `json:"max_tokens"`

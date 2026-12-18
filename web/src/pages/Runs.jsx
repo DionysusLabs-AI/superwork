@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { api, fmtTime, listOf } from '../api'
+import { api, fmtTime, listOf, asObj } from '../api'
 import { Badge, StatusBadge } from '../ui'
 
 export default function Runs() {
@@ -23,8 +23,7 @@ export default function Runs() {
               <thead><tr><th>运行 ID</th><th>入口</th><th>状态</th><th>用量</th><th>开始</th><th>结束</th><th></th></tr></thead>
               <tbody>
                 {listOf(runs.data).map((r) => {
-                  let usage = {}
-                  try { usage = JSON.parse(r.usage || '{}') } catch {}
+                  const usage = asObj(r.usage)
                   return (
                     <tr key={r.id}>
                       <td><Link className="mono" to={`/runs/${r.id}`}>{String(r.id).slice(0, 8)}</Link></td>

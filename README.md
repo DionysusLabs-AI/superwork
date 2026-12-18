@@ -2,7 +2,7 @@
 
 > 可离线交付、开源的企业级 Agent 平台 —— 内核只认契约，能力、流程与行业都做成可安装的包。
 
-**状态**：P0 + P1 内核闭环已实现，并在 WSL 单机 Docker compose 上通过端到端验收（详见 `e2e/run_e2e.sh`）
+**状态**：P0 + P1 内核闭环 + 关键 P2 扩展已实现，WSL 单机 Docker compose 上端到端验收 127 项全过（`e2e/run_e2e.sh`）；控制台按腾讯云 ADP / TDesign 风格重构并通过 Chrome 无头 28 页截图走查（`web/scripts/ui_shots.mjs`）
 **开源许可证**：Apache-2.0（企业版功能放 `ee/`，另行授权，不混入核心）
 **仓库定位**：与旧 `Documents/sorastack` 完全隔离，零代码复用
 **部署基线**：单机离线，`docker compose up`，默认不依赖任何外部网络
@@ -44,9 +44,16 @@ Browser ──▶ superwork (Go 单体, :8080 API + 内嵌 Web + SSE ; :9090 /he
 | 场景包 | manifest 解析、`requires.core` 校验、ed25519 签名校验（可配强制）、导入 callables、升级、回滚；内置 `packs/contract-review`、`packs/bidding` |
 | 许可 | ed25519 离线许可证签发/验签/激活/状态（community/licensed/restricted） |
 | 离线交付 | compose、install/preflight/health/backup/upgrade/rollback 脚本、`.env` 密钥生成、Windows/WSL 部署验证 |
-| 契约 / SPI / ADR | `pkg/contracts/*.v1.json`、`spi/spi.go`（6 个接口）、`docs/adr/0001~0010` |
+| 契约 / SPI / ADR | `pkg/contracts/*.v1.json`、`spi/spi.go`（6 个接口）、`docs/adr/0001~0011` |
+| 多 Agent（P2） | `sub_agents`（≤20）主控 Agent 委派、`subagent.delegated` 事件、沿用深度/循环保护，`multi_agent` 应用模式 |
+| Claw 等价（P2） | `internal/sandbox` 每租户/应用受限工作区：Read/Write/Edit/Glob/Grep/Bash（路径逃逸/符号链接拒绝、Bash 超时与进程组隔离、离线禁用 WebSearch/WebFetch）；Write/Edit/Bash 强制审批 |
+| 内容安全（P2） | 租户敏感词库 block/mask/audit，模型网关输入输出双向生效，`E_SAFETY_BLOCKED`，内容安全页面 + 策略测试 |
+| 触发器 / 配额 / 限频 | Webhook 公开触发（可选令牌）、Schedule sweeper（≤每 10s）、租户月度 `max_runs/max_tokens` 强制、Valkey 固定窗口 RPM（模型+工具）、`superwork_valkey_up` 指标 |
+| 治理增强 | 审批批量批准/驳回、超时升级（`escalated_at` + 告警 + 审计）、审计 30 天报表与 CSV/JSON 导出、角色权限矩阵、通知中心、API Key 管理、新手任务 |
+| 资源与运营 | 云盘（S3，上传/下载/删除）、Agent 管理页（多 Agent/Claw/记忆库/输出 Schema）、提示词一键优化（智能协作）、Pack 目录一键安装、离线 bundle 脚本（SBOM/manifest/checksums） |
+| 控制台（ADP 风格） | TDesign 风格控件（#0052D9 主色 / 3px 控件圆角 / 白顶栏白侧栏 / 灰底卡片）、顶部空间切换·通知中心·API 接入·新手任务、应用编辑器五页 + 右栏对话预览、工作流网格画布 |
 
-**明确未实现 / 后续**：沙箱代码执行（code 节点仅受限算术求值且默认关闭）、知识图谱增强检索、多 Agent 子代理编排、Claw 本地沙箱内置工具、OIDC/LDAP/SCIM、多副本 HA、离线 bundle 打包脚本、Docling/PaddleOCR 默认内置（镜像预留可选安装说明）。
+**明确未实现 / 后续**：gVisor 级隔离代码沙箱（code 节点仅受限算术求值且默认关闭）、知识图谱增强检索、OIDC/LDAP/SCIM、多副本 HA、Docling/PaddleOCR 默认内置（镜像预留可选安装说明）。
 
 ## 快速开始（单机部署）
 
@@ -62,8 +69,14 @@ bash distro/scripts/health.sh
 # 控制台 http://127.0.0.1:8080   初始管理员 admin@superwork.local / Admin@12345（.env 可改）
 # 指标   http://127.0.0.1:9090/metrics
 
-# 4) 端到端验收（需 docker 可用，会 kill -9 superwork 验证恢复）
+# 4) 端到端验收（需 docker 可用，会 kill -9 superwork 验证恢复；共 127 项断言）
 bash e2e/run_e2e.sh
+
+# 5) 离线 bundle（加 --manifest-only 仅校验清单/校验和/SBOM 生成）
+bash distro/scripts/bundle.sh --manifest-only
+
+# 6) 控制台截图走查（系统 Chrome + playwright-core，无需下载浏览器）
+cd web && node scripts/ui_shots.mjs
 ```
 
 > 首次登录后请修改初始密码；生产环境建议启用 `SUPERWORK_REQUIRE_LICENSE=true` 并用 `swlic gen-keypair/issue` 签发许可证。

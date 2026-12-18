@@ -423,6 +423,10 @@ func (a *API) handlePutQuotaPolicy(c *gin.Context) {
 		}
 	}
 	lj, _ := json.Marshal(in.Limits)
+	if in.Scope == "tenant" {
+		// tenant-level policy is singleton per period: replace previous definition
+		_, _ = a.st.Pool.Exec(c.Request.Context(), `DELETE FROM quota_policies WHERE tenant_id=$1 AND scope='tenant' AND period=$2`, p.TenantID, in.Period)
+	}
 	var id uuid.UUID
 	err := a.st.Pool.QueryRow(c.Request.Context(), `INSERT INTO quota_policies(tenant_id,scope,scope_id,period,limits) VALUES ($1,$2,$3,$4,$5) RETURNING id`, p.TenantID, in.Scope, scopeID, in.Period, lj).Scan(&id)
 	if err != nil {

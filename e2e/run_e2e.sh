@@ -331,6 +331,9 @@ HTML=$(curl -sS "$BASE/"); assert_contains "$HTML" "<div id=\"root\">" "Web 控�
 JS_PATH=$(echo "$HTML" | grep -oE '/assets/[^"]+\.js' | head -1)
 [ -n "$JS_PATH" ] && { curl -fsS "$BASE$JS_PATH" >/dev/null && ok "Web 静态资源可访问 $JS_PATH" || fail "Web JS 资源 404"; } || fail "未找到前端 JS 资源"
 
+# 扩展验收（多 Agent / Claw / 内容安全 / 云盘 / 触发器 / 审计 / 配额 / 限频 / 超时升级）
+source "$ROOT_DIR/e2e/e2e_ext.sh"
+
 echo ""
 echo "================ E2E 结果: PASS=$PASS FAIL=$FAIL ================"
 [ "$FAIL" -eq 0 ]
