@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superwork.local/contracts/callable/v1",
+  "title": "SuperWork Callable v1",
+  "type": "object",
+  "required": ["id", "kind", "version"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^(agent|workflow|tool|skill)://[a-zA-Z0-9_.-]+$"},
+    "kind": {"enum": ["agent", "workflow", "tool", "skill"]},
+    "version": {"type": "integer", "minimum": 1},
+    "title": {"type": "string"},
+    "input_schema": {"type": "object"},
+    "output_schema": {"type": "object"},
+    "effect": {"enum": ["read", "compute", "write"]},
+    "approval": {"enum": ["none", "always", "risk_based", "never"]},
+    "authz": {
+      "type": "object",
+      "properties": {
+        "relation": {"type": "string"},
+        "resource": {"type": "string"},
+        "data_scope": {"type": "array", "items": {"type": "string"}},
+        "field_policy": {"type": ["object", "null"]}
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "timeout_ms": {"type": "integer", "minimum": 1},
+        "max_attempts": {"type": "integer", "minimum": 1},
+        "max_depth": {"type": "integer", "minimum": 0}
+      }
+    },
+    "failure": {
+      "type": "object",
+      "properties": {"fallback": {"type": "string"}, "handoff": {"type": "string"}}
+    },
+    "cost": {
+      "type": "object",
+      "properties": {"unit": {"type": "string"}, "qty": {"type": "number"}}
+    }
+  }
+}

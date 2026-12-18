@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superwork.local/contracts/pack/v1",
+  "title": "SuperWork Pack v1",
+  "type": "object",
+  "required": ["id", "version", "title"],
+  "properties": {
+    "id": {"type": "string"},
+    "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+    "title": {"type": "string"},
+    "license": {"type": "string"},
+    "requires": {
+      "type": "object",
+      "properties": {
+        "core": {"type": "string"},
+        "contracts": {"type": "array", "items": {"type": "string"}},
+        "capabilities": {"type": "array", "items": {"type": "string"}},
+        "model_features": {"type": "array", "items": {"type": "string"}},
+        "datasets": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "entrypoints": {"type": "object"},
+    "evals": {"type": "string"},
+    "callables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "key", "spec"],
+        "properties": {
+          "kind": {"enum": ["agent", "workflow", "tool", "skill"]},
+          "key": {"type": "string"},
+          "title": {"type": "string"},
+          "description": {"type": "string"},
+          "spec": {"type": "object"}
+        }
+      }
+    },
+    "signature": {"type": "string", "pattern": "^ed25519:[A-Za-z0-9+/=]+$"}
+  }
+}

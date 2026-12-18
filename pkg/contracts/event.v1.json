@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superwork.local/contracts/event/v1",
+  "title": "SuperWork Event v1",
+  "type": "object",
+  "required": ["schema", "event_id", "run_id", "seq", "ts", "type", "data", "hash", "prev_hash"],
+  "properties": {
+    "schema": {"const": "event/v1"},
+    "event_id": {"type": "string"},
+    "run_id": {"type": "string", "format": "uuid"},
+    "seq": {"type": "integer", "minimum": 1},
+    "ts": {"type": "string", "format": "date-time"},
+    "type": {
+      "enum": [
+        "run.started", "run.status_changed", "message.delta", "message.completed",
+        "tool.requested", "tool.result", "tool.failed", "approval.required", "approval.decided",
+        "workflow.node.started", "workflow.node.completed", "workflow.node.failed",
+        "callable.invoked", "checkpoint.saved", "error", "run.finished", "message.queued"
+      ]
+    },
+    "data": {"type": "object"},
+    "hash": {"type": "string"},
+    "prev_hash": {"type": "string"}
+  }
+}

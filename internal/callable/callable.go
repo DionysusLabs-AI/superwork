@@ -1,0 +1,810 @@
+package callable
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"superwork/internal/apperr"
+	"superwork/internal/approval"
+	"superwork/internal/audit"
+	"superwork/internal/authz"
+	"superwork/internal/credential"
+	"superwork/internal/events"
+	"superwork/internal/identity"
+	"superwork/internal/knowledge"
+	"superwork/internal/modelgw"
+	"superwork/internal/quota"
+	"superwork/internal/registry"
+	"superwork/internal/schemautil"
+	"superwork/internal/store"
+)
+
+type Budget struct {
+	MaxSteps      int   `json:"max_steps"`
+	MaxToolCalls  int   `json:"max_tool_calls"`
+	MaxTokens     int   `json:"max_tokens"`
+	MaxWallMS     int64 `json:"max_wall_ms"`
+	MaxDepth      int   `json:"max_depth"`
+	MaxCostMicros int64 `json:"max_cost_micros"`
+}
+
+func DefaultBudget() Budget {
+	return Budget{MaxSteps: 12, MaxToolCalls: 24, MaxTokens: 100000, MaxWallMS: 300000, MaxDepth: 3, MaxCostMicros: 0}
+}
+
+// MergeBudget applies requested overrides; values may only lower defaults.
+func MergeBudget(def, req Budget) Budget {
+	out := def
+	if req.MaxSteps > 0 && req.MaxSteps < out.MaxSteps {
+		out.MaxSteps = req.MaxSteps
+	}
+	if req.MaxToolCalls > 0 && req.MaxToolCalls < out.MaxToolCalls {
+		out.MaxToolCalls = req.MaxToolCalls
+	}
+	if req.MaxTokens > 0 && req.MaxTokens < out.MaxTokens {
+		out.MaxTokens = req.MaxTokens
+	}
+	if req.MaxWallMS > 0 && req.MaxWallMS < out.MaxWallMS {
+		out.MaxWallMS = req.MaxWallMS
+	}
+	if req.MaxDepth > 0 && req.MaxDepth < out.MaxDepth {
+		out.MaxDepth = req.MaxDepth
+	}
+	if req.MaxCostMicros > 0 && req.MaxCostMicros < out.MaxCostMicros && out.MaxCostMicros > 0 {
+		out.MaxCostMicros = req.MaxCostMicros
+	}
+	return out
+}
+
+// ApprovalPendingError signals the executor to persist a checkpoint and suspend the run.
+type ApprovalPendingError struct {
+	ApprovalID uuid.UUID
+	Key        string
+	NodeID     string
+	Summary    string
+}
+
+func (e *ApprovalPendingError) Error() string {
+	return "approval pending: " + e.ApprovalID.String()
+}
+
+// InputPendingError signals the executor to suspend the run waiting for human input.
+type InputPendingError struct {
+	NodeID  string
+	Prompt  string
+	Kind    string
+	Options []string
+}
+
+func (e *InputPendingError) Error() string { return "waiting for human input: " + e.NodeID }
+
+type Services struct {
+	St            *store.Store
+	Registry      *registry.Service
+	Authz         *authz.Service
+	Approvals     *approval.Service
+	Audit         *audit.Service
+	Quota         *quota.Service
+	Model         *modelgw.Service
+	Knowledge     *knowledge.Service
+	Cred          *credential.Service
+	HTTPAllowlist []string
+	PublicURL     string
+	Breaker       *Breaker
+	Invoker       *Invoker
+}
+
+type Invoker struct {
+	Svc          *Services
+	ExecWorkflow func(rc *RunContext, c *registry.Callable, v *registry.Version, spec map[string]any, args map[string]any) (map[string]any, error)
+	ExecAgent    func(rc *RunContext, c *registry.Callable, v *registry.Version, spec map[string]any, args map[string]any) (map[string]any, error)
+	ExecSkill    func(rc *RunContext, c *registry.Callable, v *registry.Version, spec map[string]any, args map[string]any) (map[string]any, error)
+}
+
+// RunContext carries per-run identity, budget, checkpoint state and services.
+type RunContext struct {
+	Ctx            context.Context
+	RunID          uuid.UUID
+	TenantID       uuid.UUID
+	SpaceID        uuid.UUID
+	UserID         uuid.UUID
+	TenantRole     string
+	AppID          *uuid.UUID
+	SessionID      *uuid.UUID
+	Budget         Budget
+	Depth          int
+	CallStack      []string
+	State          map[string]any
+	Emitter        *events.Emitter
+	Services       *Services
+	SaveCheckpoint func(ctx context.Context) error
+
+	mu        sync.Mutex
+	steps     int
+	toolCalls int
+	tokens    int
+	startedAt time.Time
+	seenCalls map[string]int
+}
+
+func NewRunContext(ctx context.Context, svc *Services) *RunContext {
+	return &RunContext{Ctx: ctx, State: map[string]any{}, Services: svc, startedAt: time.Now(), seenCalls: map[string]int{}}
+}
+
+func (rc *RunContext) Principal() *identity.Principal {
+	return &identity.Principal{UserID: rc.UserID, TenantID: rc.TenantID, TenantRole: rc.TenantRole, Scopes: []string{"*"}}
+}
+
+func (rc *RunContext) Context() context.Context { return rc.Ctx }
+
+func (rc *RunContext) Emit(typ string, data map[string]any) {
+	if rc.Emitter != nil {
+		_, _ = rc.Emitter.Emit(rc.Ctx, typ, data)
+	}
+}
+
+// BeginStep enforces max_steps and wall time.
+func (rc *RunContext) BeginStep() error {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	rc.steps++
+	if rc.steps > rc.Budget.MaxSteps {
+		return apperr.New(apperr.CodeBudgetExceeded, fmt.Sprintf("超出最大步数 %d", rc.Budget.MaxSteps)).WithDetails(map[string]any{"max_steps": rc.Budget.MaxSteps})
+	}
+	if rc.Budget.MaxWallMS > 0 && time.Since(rc.startedAt).Milliseconds() > rc.Budget.MaxWallMS {
+		return apperr.New(apperr.CodeBudgetExceeded, "超出最大运行时长").WithDetails(map[string]any{"max_wall_ms": rc.Budget.MaxWallMS})
+	}
+	return nil
+}
+
+func (rc *RunContext) AddToolCall() error {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	rc.toolCalls++
+	if rc.Budget.MaxToolCalls > 0 && rc.toolCalls > rc.Budget.MaxToolCalls {
+		return apperr.New(apperr.CodeBudgetExceeded, fmt.Sprintf("超出最大工具调用次数 %d", rc.Budget.MaxToolCalls)).WithDetails(map[string]any{"max_tool_calls": rc.Budget.MaxToolCalls})
+	}
+	return nil
+}
+
+func (rc *RunContext) AddTokens(n int) error {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	rc.tokens += n
+	if rc.Budget.MaxTokens > 0 && rc.tokens > rc.Budget.MaxTokens {
+		return apperr.New(apperr.CodeBudgetExceeded, fmt.Sprintf("超出最大 Token 预算 %d", rc.Budget.MaxTokens)).WithDetails(map[string]any{"max_tokens": rc.Budget.MaxTokens})
+	}
+	return nil
+}
+
+func (rc *RunContext) Usage() map[string]any {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return map[string]any{"steps": rc.steps, "tool_calls": rc.toolCalls, "tokens": rc.tokens, "wall_ms": time.Since(rc.startedAt).Milliseconds()}
+}
+
+// CheckToolLoop detects the same (callKey) invoked 3 times with identical args.
+func (rc *RunContext) CheckToolLoop(key string, args map[string]any) error {
+	b, _ := json.Marshal(args)
+	ck := key + "|" + string(b)
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	rc.seenCalls[ck]++
+	if rc.seenCalls[ck] >= 4 { // 3 repeats + current
+		return apperr.New(apperr.CodeToolLoop, "检测到重复工具调用（相同参数 3 次）")
+	}
+	return nil
+}
+
+func (rc *RunContext) SubState(key string) map[string]any {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	v, ok := rc.State[key]
+	if !ok {
+		m := map[string]any{}
+		rc.State[key] = m
+		return m
+	}
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	m := map[string]any{}
+	rc.State[key] = m
+	return m
+}
+
+func (rc *RunContext) Checkpoint() error {
+	if rc.SaveCheckpoint != nil {
+		return rc.SaveCheckpoint(rc.Ctx)
+	}
+	return nil
+}
+
+type InvokeOpts struct {
+	CallKey string // stable key used for approval / loop detection
+	NodeID  string
+}
+
+// Invoke is the single governed pipeline for every callable invocation:
+// resolve -> authz -> validate input -> budget -> approval -> execute -> validate output -> audit/usage.
+func (inv *Invoker) Invoke(rc *RunContext, ref string, args map[string]any, opts InvokeOpts) (map[string]any, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	c, v, err := inv.Svc.Registry.Resolve(rc.Ctx, rc.TenantID, ref)
+	if err != nil {
+		return nil, err
+	}
+	// authz check (tool write/data access etc. all through here)
+	if err := inv.Svc.Authz.Check(rc.Ctx, rc.Principal(), "invoker", c.Kind+":"+c.ID.String()); err != nil {
+		inv.audit(rc, c, "authz.denied", "denied", err.Error(), opts)
+		return nil, err
+	}
+	fullRef := fmt.Sprintf("%s@%d", ref, v.Version)
+	// depth + cycle guard
+	if rc.Depth >= rc.Budget.MaxDepth {
+		inv.audit(rc, c, "invoke.denied", "denied", "depth exceeded", opts)
+		return nil, apperr.New(apperr.CodeDepthExceeded, fmt.Sprintf("调用深度超过限制 %d", rc.Budget.MaxDepth)).WithDetails(map[string]any{"depth": rc.Depth, "max_depth": rc.Budget.MaxDepth})
+	}
+	for _, inStack := range rc.CallStack {
+		if inStack == fullRef || inStack == ref {
+			return nil, apperr.New(apperr.CodeDepthExceeded, "检测到循环调用: "+ref)
+		}
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(v.Spec, &spec); err != nil {
+		return nil, apperr.New(apperr.CodeInternal, "callable spec 损坏")
+	}
+	// input schema validation
+	if inSchema, ok := spec["input_schema"].(map[string]any); ok {
+		if err := schemautil.Validate(inSchema, args); err != nil {
+			inv.audit(rc, c, "invoke.invalid", "error", err.Error(), opts)
+			return nil, apperr.New(apperr.CodeSchema, "输入校验失败: "+err.Error())
+		}
+	}
+
+	rc.CallStack = append(rc.CallStack, fullRef)
+	defer func() { rc.CallStack = rc.CallStack[:len(rc.CallStack)-1] }()
+	rc.Emit(events.CallableInvoked, map[string]any{"callable": c.Ref, "version": v.Version, "depth": rc.Depth, "args_summary": summarize(args)})
+
+	var out map[string]any
+	rc.Depth++
+	defer func() { rc.Depth-- }()
+	switch c.Kind {
+	case "tool":
+		out, err = inv.executeTool(rc, c, v, spec, args, opts)
+	case "workflow":
+		if inv.ExecWorkflow == nil {
+			err = apperr.New(apperr.CodeInternal, "workflow executor 未初始化")
+		} else {
+			out, err = inv.ExecWorkflow(rc, c, v, spec, args)
+		}
+	case "agent":
+		if inv.ExecAgent == nil {
+			err = apperr.New(apperr.CodeInternal, "agent executor 未初始化")
+		} else {
+			out, err = inv.ExecAgent(rc, c, v, spec, args)
+		}
+	case "skill":
+		out, err = inv.executeSkill(rc, c, v, spec, args)
+	default:
+		err = apperr.New(apperr.CodeValidation, "不支持的 callable 类型: "+c.Kind)
+	}
+	if err != nil {
+		var ap *ApprovalPendingError
+		var ip *InputPendingError
+		if errors.As(err, &ap) || errors.As(err, &ip) {
+			return nil, err
+		}
+		inv.audit(rc, c, "invoke.failed", "error", err.Error(), opts)
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	// output schema validation
+	if outSchema, ok := spec["output_schema"].(map[string]any); ok {
+		if err := schemautil.Validate(outSchema, map[string]any(out)); err != nil {
+			inv.audit(rc, c, "invoke.output_invalid", "error", err.Error(), opts)
+			return nil, apperr.New(apperr.CodeSchema, "输出校验失败: "+err.Error())
+		}
+	}
+	if c.Kind == "tool" {
+		rc.Emit(events.ToolResult, map[string]any{"callable": c.Ref, "version": v.Version, "result_summary": summarize(out), "depth": rc.Depth})
+	}
+	inv.recordUsage(rc, c, "steps", 1)
+	return out, nil
+}
+
+func (inv *Invoker) recordUsage(rc *RunContext, c *registry.Callable, kind string, qty int64) {
+	if inv.Svc.Quota == nil {
+		return
+	}
+	_ = inv.Svc.Quota.Record(rc.Ctx, quota.UsageRecord{
+		TenantID: rc.TenantID, SpaceID: &rc.SpaceID, UserID: &rc.UserID, AppID: rc.AppID, RunID: &rc.RunID,
+		Kind: kind, Qty: qty, Unit: "count", Model: c.Key, Meta: map[string]any{"callable": c.Ref},
+	})
+}
+
+func (inv *Invoker) audit(rc *RunContext, c *registry.Callable, action, result, msg string, opts InvokeOpts) {
+	if inv.Svc.Audit == nil {
+		return
+	}
+	_ = inv.Svc.Audit.Log(rc.Ctx, audit.LogInput{
+		TenantID: rc.TenantID, Actor: rc.UserID.String(), ActorType: "agent",
+		Action: action, Resource: c.Kind, ResourceID: c.Ref, Result: result, RunID: &rc.RunID,
+		Meta: map[string]any{"message": msg, "node_id": opts.NodeID},
+	})
+}
+
+// ---------- tools ----------
+
+func approvalRequired(effect, mode string) bool {
+	if effect == "write" {
+		if mode == "always" {
+			return true
+		}
+		// write always requires at least risk_based approval (100% coverage)
+		return true
+	}
+	return mode == "always"
+}
+
+func (inv *Invoker) executeTool(rc *RunContext, c *registry.Callable, v *registry.Version, spec map[string]any, args map[string]any, opts InvokeOpts) (map[string]any, error) {
+	if err := rc.AddToolCall(); err != nil {
+		return nil, err
+	}
+	effect, _ := spec["effect"].(string)
+	if effect == "" {
+		effect = "read"
+	}
+	mode, _ := spec["approval"].(string)
+	callKey := opts.CallKey
+	if callKey == "" {
+		b, _ := json.Marshal(args)
+		sum := sha256.Sum256(b)
+		callKey = "adhoc:" + hex.EncodeToString(sum[:8])
+	}
+	if err := rc.CheckToolLoop(callKey, args); err != nil {
+		return nil, err
+	}
+	summary := fmt.Sprintf("调用 %s（%s）", c.Ref, effect)
+	rc.Emit(events.ToolRequested, map[string]any{"callable": c.Ref, "version": v.Version, "args": args, "depth": rc.Depth, "effect": effect})
+
+	if approvalRequired(effect, mode) {
+		ap, err := inv.Svc.Approvals.FindByCall(rc.Ctx, rc.RunID, callKey)
+		if err != nil {
+			return nil, err
+		}
+		if ap == nil {
+			ap, err = inv.Svc.Approvals.RequestTool(rc.Ctx, rc.TenantID, rc.RunID, opts.NodeID, callKey, c.Ref, "risk_based", summary, map[string]any{"callable": c.Ref, "args": args, "effect": effect}, rc.UserID)
+			if err != nil {
+				return nil, err
+			}
+			rc.Emit(events.ApprovalRequired, map[string]any{"approval_id": ap.ID, "callable": c.Ref, "args_summary": summarize(args), "node_id": opts.NodeID})
+			_ = rc.Checkpoint()
+			return nil, &ApprovalPendingError{ApprovalID: ap.ID, Key: callKey, NodeID: opts.NodeID, Summary: summary}
+		}
+		switch ap.Status {
+		case "approved":
+			// proceed
+		case "rejected":
+			return nil, apperr.New(apperr.CodeApprovalRejected, "审批被驳回")
+		case "expired":
+			return nil, apperr.New(apperr.CodeApprovalExpired, "审批已超时")
+		default:
+			return nil, &ApprovalPendingError{ApprovalID: ap.ID, Key: callKey, NodeID: opts.NodeID, Summary: summary}
+		}
+	}
+
+	// circuit breaker
+	if inv.Svc.Breaker != nil && inv.Svc.Breaker.Open(c.Ref) {
+		return inv.toolFallback(rc, c, spec, args, apperr.New(apperr.CodeToolFailed, "工具处于熔断状态"))
+	}
+	out, err := inv.runTool(rc, c, spec, args)
+	if err != nil {
+		if inv.Svc.Breaker != nil {
+			inv.Svc.Breaker.Record(c.Ref, false)
+		}
+		rc.Emit(events.ToolFailed, map[string]any{"callable": c.Ref, "error": err.Error()})
+		return inv.toolFallback(rc, c, spec, args, err)
+	}
+	if inv.Svc.Breaker != nil {
+		inv.Svc.Breaker.Record(c.Ref, true)
+	}
+	inv.recordUsage(rc, c, "tool_calls", 1)
+	inv.audit(rc, c, "tool.invoke", "ok", "", opts)
+	return out, nil
+}
+
+func (inv *Invoker) toolFallback(rc *RunContext, c *registry.Callable, spec map[string]any, args map[string]any, cause error) (map[string]any, error) {
+	fb, _ := spec["fallback"].(map[string]any)
+	handoff, _ := fb["handoff"].(string)
+	if handoff != "" {
+		token := uuid.NewString()
+		payload, _ := json.Marshal(map[string]any{"callable": c.Ref, "args": args, "error": cause.Error()})
+		_, _ = inv.Svc.St.Pool.Exec(rc.Ctx, `INSERT INTO handoffs(tenant_id,run_id,token,reason,payload) VALUES ($1,$2,$3,$4,$5)`, rc.TenantID, rc.RunID, token, cause.Error(), payload)
+		deep := inv.Svc.PublicURL + "/handoff/" + token
+		rc.Emit(events.ToolFailed, map[string]any{"callable": c.Ref, "error": cause.Error(), "handoff": deep})
+		return nil, apperr.New(apperr.CodeToolFailed, "工具调用失败，已生成人工处理深链: "+deep).WithDetails(map[string]any{"handoff": deep, "handoff_token": token, "cause": cause.Error()})
+	}
+	return nil, cause
+}
+
+func (inv *Invoker) runTool(rc *RunContext, c *registry.Callable, spec map[string]any, args map[string]any) (map[string]any, error) {
+	builtin, _ := spec["builtin"].(string)
+	if builtin == "" {
+		if httpSpec, ok := spec["http"].(map[string]any); ok {
+			return inv.runHTTPTool(rc, spec, httpSpec, args)
+		}
+		if src, _ := spec["source"].(string); src == "mcp" {
+			return inv.runMCPTool(rc, spec, args)
+		}
+	}
+	switch builtin {
+	case "builtin.echo":
+		return args, nil
+	case "builtin.now":
+		return map[string]any{"now": time.Now().Format(time.RFC3339)}, nil
+	case "builtin.erp.query":
+		orderID, _ := args["order_id"].(string)
+		if orderID == "" {
+			orderID = "SO-1001"
+		}
+		return map[string]any{"order_id": orderID, "status": "已发货", "amount": 12800.0, "customer": "葛洲坝交投", "currency": "CNY"}, nil
+	case "builtin.erp.create_ticket":
+		orderID, _ := args["order_id"].(string)
+		title, _ := args["title"].(string)
+		return map[string]any{"ticket_id": "TK-" + uuid.NewString()[:8], "order_id": orderID, "title": title, "status": "created"}, nil
+	default:
+		if httpSpec, ok := spec["http"].(map[string]any); ok {
+			return inv.runHTTPTool(rc, spec, httpSpec, args)
+		}
+		return nil, apperr.New(apperr.CodeToolFailed, "未实现的工具类型: "+builtin)
+	}
+}
+
+func (inv *Invoker) runHTTPTool(rc *RunContext, spec, httpSpec map[string]any, args map[string]any) (map[string]any, error) {
+	method, _ := httpSpec["method"].(string)
+	if method == "" {
+		method = http.MethodPost
+	}
+	rawURL, _ := httpSpec["url"].(string)
+	if rawURL == "" {
+		rawURL, _ = spec["url"].(string)
+	}
+	rawURL = substitute(rawURL, args)
+	if rawURL == "" {
+		return nil, apperr.New(apperr.CodeValidation, "HTTP 工具缺少 url")
+	}
+	if !HostAllowed(rawURL, inv.Svc.HTTPAllowlist) {
+		return nil, apperr.New(apperr.CodeForbidden, "HTTP 目标不在白名单内: "+rawURL)
+	}
+	var body io.Reader
+	if bt, ok := httpSpec["body_template"].(string); ok && bt != "" {
+		body = strings.NewReader(substitute(bt, args))
+	} else if b, ok := httpSpec["body"].(map[string]any); ok {
+		bj, _ := json.Marshal(replaceDeep(b, args))
+		body = strings.NewReader(string(bj))
+	} else if strings.EqualFold(method, "GET") || strings.EqualFold(method, "DELETE") {
+		body = nil
+	} else {
+		bj, _ := json.Marshal(args)
+		body = strings.NewReader(string(bj))
+	}
+	req, err := http.NewRequestWithContext(rc.Ctx, strings.ToUpper(method), rawURL, body)
+	if err != nil {
+		return nil, apperr.New(apperr.CodeValidation, "无法构造 HTTP 请求: "+err.Error())
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-SuperWork-Run", rc.RunID.String())
+	if hdrs, ok := httpSpec["headers"].(map[string]any); ok {
+		for k, v := range hdrs {
+			req.Header.Set(k, substitute(fmt.Sprint(v), args))
+		}
+	}
+	if cid, ok := spec["credential_id"].(string); ok && cid != "" {
+		if id, err := uuid.Parse(cid); err == nil {
+			if secret, serr := inv.Svc.Cred.Secret(rc.Ctx, rc.TenantID, id); serr == nil && secret != "" && req.Header.Get("Authorization") == "" {
+				req.Header.Set("Authorization", "Bearer "+secret)
+			}
+		}
+	}
+	timeout := 30 * time.Second
+	if ms, ok := httpSpec["timeout_ms"].(float64); ok && ms > 0 {
+		timeout = time.Duration(ms) * time.Millisecond
+	}
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, apperr.New(apperr.CodeToolFailed, "HTTP 调用失败: "+err.Error()).Retry()
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 300 {
+		return nil, apperr.New(apperr.CodeToolFailed, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))).Retry()
+	}
+	var parsed any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return map[string]any{"status": resp.StatusCode, "body": string(raw)}, nil
+	}
+	if m, ok := parsed.(map[string]any); ok {
+		return m, nil
+	}
+	return map[string]any{"status": resp.StatusCode, "body": parsed}, nil
+}
+
+func (inv *Invoker) runMCPTool(rc *RunContext, spec map[string]any, args map[string]any) (map[string]any, error) {
+	server, _ := spec["mcp_server"].(string)
+	toolName, _ := spec["mcp_tool"].(string)
+	if server == "" || toolName == "" {
+		return nil, apperr.New(apperr.CodeValidation, "MCP 工具缺少 mcp_server/mcp_tool")
+	}
+	if !HostAllowed(server, inv.Svc.HTTPAllowlist) {
+		return nil, apperr.New(apperr.CodeForbidden, "MCP 地址不在白名单内")
+	}
+	payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": toolName, "arguments": args}}
+	b, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(rc.Ctx, http.MethodPost, server, strings.NewReader(string(b)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return nil, apperr.New(apperr.CodeToolFailed, "MCP 调用失败: "+err.Error()).Retry()
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	var rpc struct {
+		Result map[string]any `json:"result"`
+		Error  map[string]any `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &rpc); err != nil {
+		return nil, apperr.New(apperr.CodeToolFailed, "MCP 响应无法解析")
+	}
+	if rpc.Error != nil {
+		return nil, apperr.New(apperr.CodeToolFailed, fmt.Sprintf("MCP 错误: %v", rpc.Error["message"]))
+	}
+	return rpc.Result, nil
+}
+
+// executeSkill expands a skill into steps within the caller run.
+func (inv *Invoker) executeSkill(rc *RunContext, c *registry.Callable, v *registry.Version, spec map[string]any, args map[string]any) (map[string]any, error) {
+	if inv.ExecSkill != nil {
+		return inv.ExecSkill(rc, c, v, spec, args)
+	}
+	steps, _ := spec["steps"].([]any)
+	ctx := map[string]any{"input": args}
+	for i, st := range steps {
+		sm, ok := st.(map[string]any)
+		if !ok {
+			continue
+		}
+		if ref, _ := sm["callable"].(string); ref != "" {
+			stepArgs, _ := sm["args"].(map[string]any)
+			if stepArgs == nil {
+				stepArgs = args
+			}
+			out, err := inv.Invoke(rc, ref, resolveDeep(stepArgs, ctx).(map[string]any), InvokeOpts{CallKey: fmt.Sprintf("skill:%s:%d", c.Key, i), NodeID: "skill-" + fmt.Sprint(i)})
+			if err != nil {
+				return nil, err
+			}
+			if as, _ := sm["as"].(string); as != "" {
+				ctx[as] = out
+			}
+			if varName, _ := sm["var"].(string); varName != "" {
+				ctx[varName] = out
+			}
+		} else if prompt, _ := sm["prompt"].(string); prompt != "" {
+			resp, err := inv.Svc.Model.Chat(rc.Ctx, rc.TenantID, stringVal(spec["model"]), modelgw.ChatRequest{Messages: []modelgw.Message{{Role: "system", Content: stringVal(spec["instruction"])}, {Role: "user", Content: substitute(prompt, ctx)}}})
+			if err != nil {
+				return nil, err
+			}
+			_ = rc.AddTokens(resp.Usage.TotalTokens)
+			if as, _ := sm["as"].(string); as != "" {
+				ctx[as] = resp.Content
+			}
+		}
+	}
+	if out, ok := ctx["output"].(map[string]any); ok {
+		return out, nil
+	}
+	return ctx, nil
+}
+
+// ---------- helpers ----------
+
+func summarize(v any) string {
+	b, _ := json.Marshal(v)
+	s := string(b)
+	r := []rune(s)
+	if len(r) > 240 {
+		return string(r[:240]) + "..."
+	}
+	return s
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
+}
+
+func stringVal(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// substitute replaces {{a.b}} placeholders in a string with values from ctx.
+func substitute(tpl string, ctx map[string]any) string {
+	var sb strings.Builder
+	for {
+		i := strings.Index(tpl, "{{")
+		if i < 0 {
+			sb.WriteString(tpl)
+			break
+		}
+		j := strings.Index(tpl[i+2:], "}}")
+		if j < 0 {
+			sb.WriteString(tpl)
+			break
+		}
+		sb.WriteString(tpl[:i])
+		key := strings.TrimSpace(tpl[i+2 : i+2+j])
+		v := lookup(ctx, key)
+		switch x := v.(type) {
+		case string:
+			sb.WriteString(x)
+		case nil:
+			sb.WriteString("")
+		default:
+			b, _ := json.Marshal(x)
+			sb.WriteString(string(b))
+		}
+		tpl = tpl[i+2+j+2:]
+	}
+	return sb.String()
+}
+
+func lookup(ctx map[string]any, key string) any {
+	if key == "" {
+		return nil
+	}
+	parts := strings.Split(key, ".")
+	var cur any = ctx
+	for _, p := range parts {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur, ok = m[p]
+		if !ok {
+			return nil
+		}
+	}
+	return cur
+}
+
+func replaceDeep(v any, args map[string]any) any {
+	switch x := v.(type) {
+	case string:
+		return substitute(x, args)
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, vv := range x {
+			out[k] = replaceDeep(vv, args)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, vv := range x {
+			out[i] = replaceDeep(vv, args)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// resolveDeep resolves templates in v; a string that is exactly one placeholder keeps the referenced value's type.
+func resolveDeep(v any, ctx map[string]any) any {
+	switch x := v.(type) {
+	case string:
+		trim := strings.TrimSpace(x)
+		if strings.HasPrefix(trim, "{{") && strings.HasSuffix(trim, "}}") && strings.Count(trim, "{{") == 1 {
+			return lookup(ctx, strings.TrimSpace(trim[2:len(trim)-2]))
+		}
+		return substitute(x, ctx)
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, vv := range x {
+			out[k] = resolveDeep(vv, ctx)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, vv := range x {
+			out[i] = resolveDeep(vv, ctx)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// HostAllowed enforces the outbound HTTP allowlist (exact host, suffix ".domain.com" or "*").
+func HostAllowed(rawURL string, allowlist []string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, a := range allowlist {
+		a = strings.ToLower(strings.TrimSpace(a))
+		if a == "*" || a == host {
+			return true
+		}
+		if strings.HasPrefix(a, ".") && strings.HasSuffix(host, a) {
+			return true
+		}
+		if strings.HasPrefix(a, "*.") && strings.HasSuffix(host, a[1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------- circuit breaker ----------
+
+type breakerState struct {
+	fails     int
+	openUntil time.Time
+}
+
+type Breaker struct {
+	mu    sync.Mutex
+	state map[string]*breakerState
+}
+
+func NewBreaker() *Breaker { return &Breaker{state: map[string]*breakerState{}} }
+
+func (b *Breaker) Open(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.state[key]
+	return s != nil && time.Now().Before(s.openUntil)
+}
+
+func (b *Breaker) Record(key string, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.state[key]
+	if s == nil {
+		s = &breakerState{}
+		b.state[key] = s
+	}
+	if ok {
+		s.fails = 0
+		return
+	}
+	s.fails++
+	if s.fails >= 5 {
+		s.openUntil = time.Now().Add(60 * time.Second)
+		s.fails = 0
+	}
+}

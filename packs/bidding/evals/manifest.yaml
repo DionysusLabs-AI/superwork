@@ -1,0 +1,18 @@
+name: bidding evals
+cases:
+  - id: base-price
+    input:
+      project: 某高速公路施工标段
+      price_a: 100
+      price_b: 120
+    assertions:
+      - type: contains
+        value: "110"
+  - id: qualification
+    input:
+      project: 某市政工程
+      price_a: 80
+      price_b: 100
+    assertions:
+      - type: latency_lt
+        value: 15000

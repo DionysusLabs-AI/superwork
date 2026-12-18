@@ -1,0 +1,81 @@
+id: contract-review
+version: 1.0.0
+title: 合同审查比对
+license: commercial-pack
+requires:
+  core: ">=1.0 <2.0"
+  contracts: [callable/v1, run/v1, event/v1, authz/v1, pack/v1]
+  capabilities: [tool:doc.parse, node:human_input, tool:llm.structured]
+  model_features: [tool_calling, json_mode]
+entrypoints:
+  workspaces:
+    - key: review
+      workflow: workflow://contract.review
+      agent: agent://contract.analyst
+evals: evals/manifest.yaml
+callables:
+  - kind: agent
+    key: contract.analyst
+    title: 合同审查分析员
+    description: 识别合同条款实质性变更、解释法律与商业风险，输出结构化结论
+    spec:
+      instruction: |
+        你是企业合同审查分析员。逐条比对送审合同与范本，识别实质性变更与非实质性变更，
+        对每条风险标注等级（高/中/低）并引用原文条款号。只输出 JSON：
+        {"risks":[{"clause":"","level":"高|中|低","change":"","reason":"","suggestion":""}],"summary":""}
+      model: ""
+      response_format: json
+      allowed_callables: []
+      budget: {max_steps: 8, max_tool_calls: 8}
+  - kind: workflow
+    key: contract.review
+    title: 合同审查比对流程
+    description: 解析→条款对齐→差异标注→风险报告（人工确认点可挂起）
+    spec:
+      model: ""
+      nodes:
+        - id: start
+          type: start
+          name: 开始
+          config: {}
+        - id: collect
+          type: human_input
+          name: 上传/粘贴送审合同
+          config:
+            kind: text
+            prompt: 请粘贴送审合同全文或关键条款
+            var: contract_text
+        - id: analyze
+          type: llm
+          name: 逐条比对与风险标注
+          config:
+            system: 你是合同审查专家，仅依据合同文本逐条比对，引用条款原文。
+            prompt: |
+              请比对以下送审合同，输出变更点与风险列表（JSON）：
+              {{collect.value}}
+            json: true
+            output_schema:
+              type: object
+              properties:
+                risks: {type: array}
+                summary: {type: string}
+              required: [risks, summary]
+        - id: report
+          type: reply
+          name: 生成审查意见
+          config:
+            text: |
+              合同审查完成。风险项数量：{{analyze.risks}}
+              总结：{{analyze.summary}}
+        - id: end
+          type: end
+          name: 结束
+          config:
+            outputs:
+              reply: "{{reply.reply}}"
+              risks: "{{analyze.risks}}"
+      edges:
+        - {source: start, target: collect}
+        - {source: collect, target: analyze}
+        - {source: analyze, target: report}
+        - {source: report, target: end}

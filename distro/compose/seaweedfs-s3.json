@@ -1,0 +1,11 @@
+{
+  "identities": [
+    {
+      "name": "superwork",
+      "credentials": [
+        {"accessKey": "superwork", "secretKey": "superwork-secret"}
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

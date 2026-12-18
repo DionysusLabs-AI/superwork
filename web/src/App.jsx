@@ -1,0 +1,55 @@
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { useAuth } from './auth'
+import Layout from './Layout'
+import Login from './pages/Login'
+import Dashboard from './pages/Dashboard'
+import Apps from './pages/Apps'
+import AppEditor from './pages/AppEditor'
+import WorkflowEditor from './pages/WorkflowEditor'
+import Knowledge from './pages/Knowledge'
+import Templates from './pages/Templates'
+import { Skills, Tools, Models, Memory, Credentials, Prompts } from './pages/Resources'
+import Runs from './pages/Runs'
+import RunDetail from './pages/RunDetail'
+import Approvals from './pages/Approvals'
+import Eval from './pages/Eval'
+import { Usage, Permissions, Ops, Audit } from './pages/Ops'
+import Portal from './pages/Portal'
+
+function Protected({ children }) {
+  const { session } = useAuth()
+  if (!session?.access_token) return <Navigate to="/login" replace />
+  return children
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route element={<Protected><Layout /></Protected>}>
+        <Route path="/" element={<Dashboard />} />
+        <Route path="/apps" element={<Apps />} />
+        <Route path="/apps/:id" element={<AppEditor />} />
+        <Route path="/workflows/:id" element={<WorkflowEditor />} />
+        <Route path="/templates" element={<Templates />} />
+        <Route path="/knowledge" element={<Knowledge />} />
+        <Route path="/skills" element={<Skills />} />
+        <Route path="/tools" element={<Tools />} />
+        <Route path="/models" element={<Models />} />
+        <Route path="/memory" element={<Memory />} />
+        <Route path="/credentials" element={<Credentials />} />
+        <Route path="/prompts" element={<Prompts />} />
+        <Route path="/runs" element={<Runs />} />
+        <Route path="/runs/:id" element={<RunDetail />} />
+        <Route path="/approvals" element={<Approvals />} />
+        <Route path="/eval" element={<Eval />} />
+        <Route path="/usage" element={<Usage />} />
+        <Route path="/permissions" element={<Permissions />} />
+        <Route path="/ops" element={<Ops />} />
+        <Route path="/audit" element={<Audit />} />
+        <Route path="/portal" element={<Portal />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  )
+}

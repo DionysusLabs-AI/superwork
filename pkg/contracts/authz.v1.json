@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superwork.local/contracts/authz/v1",
+  "title": "SuperWork Authz v1",
+  "type": "object",
+  "required": ["relation", "object"],
+  "properties": {
+    "relation": {"enum": ["read", "member", "reader", "writer", "invoker", "admin", "manage"]},
+    "object": {"type": "string", "pattern": "^(tenant|space|dataset|document|agent|workflow|tool|app):[0-9a-f-]{36}$"},
+    "data_scope": {
+      "type": "object",
+      "description": "由服务端根据成员关系计算，不来自 prompt 或模型输出",
+      "properties": {
+        "tenant_id": {"type": "string", "format": "uuid"},
+        "space_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}},
+        "dataset_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}},
+        "classification_max": {"type": "integer", "minimum": 0, "maximum": 3},
+        "field_policy": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    }
+  }
+}

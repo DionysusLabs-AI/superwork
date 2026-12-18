@@ -28,6 +28,12 @@ distro/models/*
 !distro/models/.gitkeep
 *.tar.zst
 
+# offline build artifacts
+/vendor/
+docengine/wheels/*
+!docengine/wheels/.gitkeep
+*.whl
+
 # editors / os
 .idea/
 .vscode/

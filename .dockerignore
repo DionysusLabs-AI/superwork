@@ -1,0 +1,10 @@
+.git
+.gitignore
+web/node_modules
+distro/bundles
+distro/models
+distro/backups
+*.exe
+*.test
+*.out
+e2e/tmp

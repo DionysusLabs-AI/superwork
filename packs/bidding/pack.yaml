@@ -1,0 +1,75 @@
+id: bidding
+version: 1.0.0
+title: 招投标
+license: commercial-pack
+requires:
+  core: ">=1.0 <2.0"
+  contracts: [callable/v1, run/v1, event/v1, authz/v1, pack/v1]
+  capabilities: [tool:doc.parse, node:code, node:human_input, node:loop]
+  model_features: [tool_calling, json_mode]
+entrypoints:
+  workspaces:
+    - key: bidding
+      workflow: workflow://bidding.pipeline
+      agent: agent://bidding.analyst
+evals: evals/manifest.yaml
+callables:
+  - kind: agent
+    key: bidding.analyst
+    title: 招投标业务分析员
+    description: 抽取资格条件、评审办法与废标条款；算分/排名必须交由代码节点复算
+    spec:
+      instruction: |
+        你是招投标业务助手。只做信息抽取、条款解释与风险提示；任何算分、基准价、排名必须由代码节点复算，
+        你不得自行计算。围串标只输出可解释线索，不作定性判定。
+      model: ""
+      allowed_callables: []
+  - kind: workflow
+    key: bidding.pipeline
+    title: 招投标八环节流程
+    description: 建项→审招标文件→开标→围串标线索→初评→清标复算→报告公示→归档
+    spec:
+      model: ""
+      nodes:
+        - id: start
+          type: start
+          name: 开始
+          config: {}
+        - id: review
+          type: llm
+          name: 1-2 建项与招标文件审查
+          config:
+            system: 你是招投标文件审查专家，抽取资格条件、评审办法、废标条款，输出 JSON。
+            prompt: "项目材料：{{start.project}}\n请输出 {\"qualification\":[],\"evaluation_method\":\"\",\"reject_clauses\":[]}"
+            json: true
+        - id: calc
+          type: code
+          name: 5-6 清标评分独立复算（代码节点）
+          config:
+            enabled: true
+            expression: "({{start.price_a}} + {{start.price_b}}) / 2"
+        - id: report
+          type: reply
+          name: 7 报告草稿
+          config:
+            text: "招标文件审查完成；基准价复算结果：{{calc.result}}。评审要点：{{review.evaluation_method}}"
+        - id: archive
+          type: message_queue
+          name: 8 归档留痕
+          config:
+            topic: bidding.archive
+            payload: {reply: "{{reply.reply}}"}
+        - id: end
+          type: end
+          name: 结束
+          config:
+            outputs:
+              reply: "{{reply.reply}}"
+              qualification: "{{review.qualification}}"
+              base_price: "{{calc.result}}"
+      edges:
+        - {source: start, target: review}
+        - {source: review, target: calc}
+        - {source: calc, target: report}
+        - {source: report, target: archive}
+        - {source: archive, target: end}

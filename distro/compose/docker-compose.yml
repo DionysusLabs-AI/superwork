@@ -1,0 +1,124 @@
+name: superwork
+
+services:
+  postgres:
+    image: ${PG_IMAGE:-pgvector/pgvector:pg16}
+    container_name: superwork-postgres
+    environment:
+      POSTGRES_USER: ${PG_USER:-superwork}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-superwork}
+      POSTGRES_DB: ${PG_DB:-superwork}
+      TZ: Asia/Shanghai
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-superwork} -d ${PG_DB:-superwork}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: superwork-valkey
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    container_name: superwork-seaweedfs
+    command: ["server", "-dir=/data", "-master.port=9333", "-volume.port=8081", "-filer", "-filer.port=8888", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=1024", "-volume.max=20"]
+    volumes:
+      - seaweeddata:/data
+      - ./seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+    ports:
+      - "127.0.0.1:9000:9000"
+    restart: unless-stopped
+
+  docengine:
+    build:
+      context: ../../docengine
+      dockerfile: Dockerfile
+    image: superwork/docengine:1.0.0
+    container_name: superwork-docengine
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  superwork:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: superwork/superwork:1.0.0
+    container_name: superwork
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_started
+      docengine:
+        condition: service_started
+    environment:
+      SUPERWORK_ADDR: ":8080"
+      SUPERWORK_INTERNAL_ADDR: ":9090"
+      DATABASE_URL: "postgres://${PG_USER:-superwork}:${PG_PASSWORD:-superwork}@postgres:5432/${PG_DB:-superwork}?sslmode=disable"
+      VALKEY_ADDR: "valkey:6379"
+      S3_ENDPOINT: "seaweedfs:9000"
+      S3_ACCESS_KEY: "${S3_ACCESS_KEY:-superwork}"
+      S3_SECRET_KEY: "${S3_SECRET_KEY:-superwork-secret}"
+      S3_BUCKET: "${S3_BUCKET:-superwork}"
+      S3_USE_SSL: "false"
+      DOCENGINE_URL: "http://docengine:8000"
+      JWT_SECRET: "${JWT_SECRET}"
+      MASTER_KEY: "${MASTER_KEY}"
+      SUPERWORK_ADMIN_EMAIL: "${SUPERWORK_ADMIN_EMAIL:-admin@superwork.local}"
+      SUPERWORK_ADMIN_PASSWORD: "${SUPERWORK_ADMIN_PASSWORD:-Admin@12345}"
+      SUPERWORK_ADMIN_TENANT: "${SUPERWORK_ADMIN_TENANT:-默认工作空间}"
+      SUPERWORK_PUBLIC_URL: "${SUPERWORK_PUBLIC_URL:-http://127.0.0.1:8080}"
+      SUPERWORK_APP_PUBLISH_APPROVAL: "${SUPERWORK_APP_PUBLISH_APPROVAL:-true}"
+      SUPERWORK_REQUIRE_LICENSE: "${SUPERWORK_REQUIRE_LICENSE:-false}"
+      SUPERWORK_LICENSE_PUBKEY: "${SUPERWORK_LICENSE_PUBKEY:-}"
+      HTTP_ALLOWLIST: "${HTTP_ALLOWLIST:-host.docker.internal,superwork,docengine,localhost,127.0.0.1}"
+      SUPERWORK_WORKERS: "${SUPERWORK_WORKERS:-4}"
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # 可选：客户自备 GPU 时使用（--profile model），默认不打包任何模型权重。
+  vllm:
+    image: vllm/vllm-openai:latest
+    container_name: superwork-vllm
+    profiles: ["model"]
+    command: ["--model", "${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct}", "--port", "8001"]
+    ports:
+      - "127.0.0.1:8001:8001"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  seaweeddata:
