@@ -32,6 +32,22 @@ bash distro/scripts/backup.sh          # pg_dump -Fc + SeaweedFS 数据卷 + .en
 # 恢复：docker compose stop superwork; 用 pg_restore 导入 dump；恢复卷 tar；docker compose start
 ```
 
+## Windows 浏览器访问与 WSL 自动休眠
+
+现象：Windows 浏览器打开 `http://127.0.0.1:8080` 报 “This site can't be reached”，但 WSL 内 `curl` 正常。
+原因：WSL 发行版/VM 空闲自动关闭（`wsl --list --verbose` 显示 `Stopped`），端口转发随之消失。
+处理：
+1. 在 `C:\Users\<user>\.wslconfig` 增加（WSL 2.6+ 生效）：
+   ```ini
+   [wsl2]
+   vmIdleTimeout=-1
+   [general]
+   instanceIdleTimeout=-1
+   ```
+   然后 `wsl --shutdown` 重新进入 Ubuntu-24.04。
+2. 临时唤醒：双击 `distro/scripts/start-superwork.bat`（启动 WSL → 等待 readyz → 打开浏览器），或执行 `wsl -d Ubuntu-24.04 -- true`。
+3. 若仍偶发断开，可登录时启动一个常驻进程：`wsl -d Ubuntu-24.04 --exec sleep infinity`（最小化即可）。
+
 ## 已知限制
 
 - 单活 worker 假设：`jobs` 启动时把上一个进程的 running 任务重新入队，适合单机/主备，不支持多副本并行消费（P4 HA profile）。
