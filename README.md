@@ -1,4 +1,4 @@
-# WorkFoundry
+# SuperWork
 
 > 可离线交付、开源的企业级 Agent 平台 —— 内核只认契约，能力、流程与行业都做成可安装的包。
 
@@ -11,9 +11,9 @@
 
 ## 名字
 
-**WorkFoundry** = *Work* + *Foundry*（工作铸造厂）：把企业的各项工作，连同技能、流程和行业规则，铸成可安装、可运行的 Agent 包。
-- 项目/产品名：WorkFoundry ｜ 仓库目录：`workfoundry`
-- 控制面二进制：`workcore` ｜ 命令行：`workctl` ｜ 离线包：`workfoundry-<ver>-offline-<arch>`
+**SuperWork** = *Super* + *Work*：直白表达——企业工作的超级底座：离线、开源、可扩展，把技能、流程和行业规则装进可安装的 Agent 包。
+- 项目/产品名：SuperWork ｜ 仓库目录：`superwork`
+- 控制面二进制：`superwork` ｜ 命令行：`swctl` ｜ 离线包：`superwork-<ver>-offline-<arch>`
 - 旧 `sorastack` 仓库仅作历史交付资产，不再作为产品迭代。
 
 ---
@@ -22,7 +22,7 @@
 
 | 项 | 决策 |
 |---|---|
-| 控制面语言 | **Go**（模块化单体 `workcore`）；唯一 Python 进程 `docengine` |
+| 控制面语言 | **Go**（模块化单体 `superwork`）；唯一 Python 进程 `docengine` |
 | Agent 内核 | 自建 Go 薄循环，不绑定 DSH / Dify |
 | 中文全文 | **zhparser**（编入 PostgreSQL 镜像） |
 | embedding / rerank | **不预置默认模型**：经 OpenAI 兼容 API 接在线方案或内网模型服务；未配置时降级为全文检索 |
@@ -46,7 +46,7 @@
 ## 目录结构（P0 已建骨架）
 
 ```
-cmd/workcore/        控制面入口（单二进制，内嵌 web）
+cmd/superwork/        控制面入口（单二进制，内嵌 web）
 internal/            内核模块：identity authz callable registry workflow agent run
                      approval toolcenter knowledge audit quota eval modelgw store httpapi
 pkg/contracts/       契约 JSON Schema（callable/run/event/authz/pack v1）
