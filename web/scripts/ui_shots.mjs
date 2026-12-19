@@ -45,27 +45,28 @@ await page.getByRole('button', { name: '登录' }).click()
 await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 }).catch(() => {})
 await page.waitForLoadState('networkidle').catch(() => {})
 await shot('02-workbench', true)
+const token = await page.evaluate(() => localStorage.getItem('sw_token'))
+const me0 = await api('/auth/me', token)
+const wasPro = !!me0?.capabilities?.pro_mode
 
-// 试一轮工作台对话（输入问题 → 助手回答），验证 agent 输入框与消息流
-const exBtn = page.locator('.wb-example').first()
+// 试一轮工作台对话（点击推荐问题直接提问 → 助手回答），验证 agent 输入框与消息流
+const exBtn = page.locator('.wk-suggest').first()
 if (await exBtn.count()) {
   await exBtn.click()
-  await page.locator('.wb-send').first().click()
-  await page.waitForSelector('.wb-msg-meta', { timeout: 15000 }).catch(() => {})
+  await page.waitForSelector('.wk-msg-meta', { timeout: 15000 }).catch(() => {})
   await page.waitForTimeout(700)
   await shot('02a-workbench-chat', true)
-  await page.getByRole('button', { name: /返回工作台/ }).first().click().catch(() => {})
-  await page.waitForTimeout(500)
+  await page.locator('.wk-iconbtn').first().click().catch(() => {})
+  await page.waitForTimeout(600)
 }
 
-// 开启专业模式（顶栏开关），截图专业模式工作台与代码沙箱等入口
-const proToggle = page.locator('header .pro-toggle').first()
-if (await proToggle.count()) {
-  await proToggle.click(); await page.waitForTimeout(700)
-  await shot('02b-workbench-pro')
+// 确保专业模式已开启（顶栏开关），截图专业模式入口
+if (!wasPro) {
+  const proToggle = page.locator('header .pro-toggle').first()
+  if (await proToggle.count()) { await proToggle.click(); await page.waitForTimeout(900) }
 }
+await goto('/'); await shot('02b-workbench-pro')
 
-const token = await page.evaluate(() => localStorage.getItem('sw_token'))
 const appsRes = await api('/apps', token)
 const apps = appsRes.items || []
 const stdApp = apps.find((a) => a.kind === 'standard') || apps[0]
@@ -97,7 +98,33 @@ if (stdApp) {
 }
 if (hasAgents) { await goto('/agents'); await shot('09-agents', true) }
 await goto('/templates'); await shot('10-templates')
-await goto('/knowledge'); await shot('11-knowledge')
+await goto('/knowledge'); await shot('11-knowledge', true)
+// 知识库详情：文档列表 / 分块预览 / 召回测试
+const knRows = page.locator('.kn-row')
+let knRow = knRows.first()
+for (let i = 0; i < await knRows.count(); i++) {
+  const t = await knRows.nth(i).innerText().catch(() => '')
+  if (/[1-9]\d*\s*文档/.test(t)) { knRow = knRows.nth(i); break }
+}
+if (await knRow.count()) {
+  await knRow.click(); await page.waitForTimeout(900); await shot('11a-knowledge-detail', true)
+  const docBtn = page.locator('.kn-doc-name').first()
+  if (await docBtn.count()) {
+    await docBtn.click(); await page.waitForTimeout(900); await shot('11b-knowledge-chunks')
+    await page.getByRole('button', { name: '关闭' }).first().click().catch(() => {})
+    await page.waitForTimeout(300)
+  }
+  await page.locator('.kn-detail-head').getByRole('button', { name: /召回测试/ }).click().catch(() => {})
+  await page.waitForTimeout(600); await shot('11c-knowledge-recall', true)
+  const knInput = page.locator('.kn-recall-card input.input').first()
+  if (await knInput.count()) {
+    await knInput.fill('报销流程是什么？')
+    await page.getByRole('button', { name: /开始测试/ }).first().click().catch(() => {})
+    await page.waitForTimeout(1200)
+    await shot('11d-knowledge-recall-result', true)
+  }
+  await page.locator('.kn-back').first().click().catch(() => {}); await page.waitForTimeout(500)
+}
 await goto('/tools'); await shot('12-tools')
 await goto('/models'); await shot('13-models')
 await goto('/runs'); await shot('14-runs', true)
@@ -130,7 +157,7 @@ await page.getByRole('button', { name: '关闭' }).first().click().catch(() => {
 
 // Layout overflow check on key pages
 const overflow = {}
-for (const p of ['/', '/apps', '/billing', '/agents', '/ops', '/code']) {
+for (const p of ['/', '/apps', '/billing', '/agents', '/ops', '/code', '/knowledge']) {
   await goto(p)
   overflow[p] = await page.evaluate(() => {
     const bad = []

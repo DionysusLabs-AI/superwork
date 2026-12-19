@@ -34,7 +34,7 @@ Browser ──▶ superwork (Go 单体, :8080 API + 内嵌 Web + SSE ; :9090 /he
 | Run 状态机 | queued/running/waiting_approval/waiting_input/succeeded/failed/cancelled；PG 队列 `FOR UPDATE SKIP LOCKED`；检查点；启动回收（kill -9 续跑）；SSE（Last-Event-ID 续传） |
 | 审批 | always/risk_based/never；write 强制审批（100%）；批准/驳回/过期；批准幂等恢复 |
 | 审计 | `audit_logs` 追加写（触发器禁改删）+ 每租户哈希链 + `/audit/verify` + 回放接口 |
-| 知识库 | 数据集（空间边界/密级/共享/分块策略）、S3 上传、docengine 解析、去重、4 种分块、pgvector(1024 HNSW) + 中文全文（zhparser 存在则用 `chinese`，否则 bigram 回退）+ RRF + 可选 rerank + ACL 前置过滤 + 引用 |
+| 知识库 | 数据集（空间边界/密级/共享/分块策略）、S3 上传、docengine 解析、去重、4 种分块、pgvector(1024 HNSW) + 中文全文（zhparser 存在则用 `chinese`，否则 bigram 回退）+ RRF + 可选 rerank + ACL 前置过滤 + 引用；ADP 风格两级页面：列表（搜索/规模/嵌入模型/空间/更新时间）→ 详情（统计卡 + 文档 Tab：文档表/分块弹窗预览/上传 → 召回测试 Tab：检索模式分段 + 命中卡片与分数） |
 | 模型网关 | provider CRUD + 加密 API Key + OpenAI 兼容 chat/embedding/rerank + 结构校验 + 超时/限频 + `E_MODEL_UNAVAILABLE` 显式报错 + mock provider（仅测试） |
 | 工具中心 | OpenAPI 3 导入、MCP(HTTP JSON-RPC) tools/list 接入、MCP 声明生成、限流/熔断/人工深链、凭证 AES-256-GCM |
 | 应用与发布 | 5 种模式、五页编辑器、自动保存草稿、发布前校验、待发布差异（结构化 + YAML）、发布/下架审批、发布历史、渠道、触发器、应用内工作流启用开关、应用级配额、引用关系 |
@@ -54,7 +54,7 @@ Browser ──▶ superwork (Go 单体, :8080 API + 内嵌 Web + SSE ; :9090 /he
 | 资源与运营 | 云盘（S3，上传/下载/删除）、Agent 管理页（多 Agent/Claw/记忆库/输出 Schema）、提示词一键优化（智能协作）、Pack 目录一键安装、离线 bundle 脚本（SBOM/manifest/checksums） |
 | 能力分层（ADR-012） | `capabilities` 下发（专业模式/代码/Claw/多 Agent/沙箱可用）、顶栏专业模式开关、用户偏好 `PATCH /auth/preferences`、租户开关 `GET/PUT /admin/features`；新建应用常用 3 模式 + 折叠高级模式、编辑器高级资源折叠、画布常用/全部节点折叠、运行详情摘要 + 技术详情折叠 |
 | 代码执行沙箱（ADR-012） | `code-sandboxd` sidecar（仅内网 `internal` 网络、无外网、只读根文件系统、非 root、cap_drop ALL、512MB/1CPU/64 pids）；Workflow `code` 节点 Python 代码（JSON stdout 合并、`out/` 产物）、Agent 代码解释器 `builtin://python`（审批挂起）、`code.execute` 审计、`code_seconds` 用量、产物 S3 存储与下载、含代码应用发布强制审批 |
-| 智能工作台 | 首屏为 Agent 对话输入框：用户直接输入要解决的问题（Enter 发送），由内置「SuperWork 助手」（`agent://workbench.assistant`，首次使用自动建应用并发布）多轮解答；`POST /workbench/chat` 复用 sessions/messages + run 管线（审批/审计/配额一致），`GET /workbench/sessions` 列出最近对话；回答附运行链接与产物下载，等待审批/输入可跳转处理；会话可「保存为应用」（`POST /workbench/quick-start` 场景模板生成草稿）；右侧保留待办/最近运行/用量与从场景创建应用；品牌文案仅保留 SuperWork |
+| 智能工作台 | ADP 风格双栏 Agent 工作台：左侧会话栏（+ 新对话 / 最近对话列表 / 从场景创建应用），右侧主区（顶部助手标题与「保存为应用」；空态居中问候 + 大输入框 + 2×2 任务建议卡；对话态消息流 + 底部输入框）；`POST /workbench/chat`（首次自动建并发布内置 `agent://workbench.assistant`、会话落库与多轮上下文）、`GET /workbench/sessions`、审批/输入/失败/产物下载引导；品牌文案仅保留 SuperWork |
 | 控制台（ADP 风格） | TDesign 风格控件（#0052D9 主色 / 3px 控件圆角 / 白顶栏白侧栏 / 灰底卡片）、统一自定义下拉箭头与表单按钮间距、顶部空间切换·通知中心·API 接入·新手任务、应用编辑器五页 + 右栏对话预览、工作流网格画布 |
 
 **明确未实现 / 后续**：gVisor/Firecracker 级沙箱运行时（当前 code-sandboxd 为共享内核 + 无外网加固，可直接替换镜像运行时）、知识图谱增强检索、OIDC/LDAP/SCIM、多副本 HA、Docling/PaddleOCR 默认内置（镜像预留可选安装说明）。

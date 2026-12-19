@@ -1,21 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { api, downloadFile, fmtNum, fmtTime, listOf, waitRun, asObj } from '../api'
-import { Alert, Badge, StatusBadge, toast } from '../ui'
+import { api, downloadFile, fmtTime, listOf, waitRun, asObj } from '../api'
+import { Alert, Badge, toast } from '../ui'
 import Icon from '../icons'
 
-const EXAMPLES = [
-  '帮我梳理一份合同审查清单，按风险等级排序',
-  '公司差旅报销制度通常有哪些关键控制点？',
-  '把「上线新审批系统」拆成 5 步实施计划',
-  '对比两份投标报价，列出需要重点核实的异常项',
+const SUGGESTIONS = [
+  { icon: 'knowledge', title: '制度问答', text: '公司差旅报销制度通常有哪些关键控制点？' },
+  { icon: 'approvals', title: '合同审查', text: '帮我梳理一份合同审查清单，按风险等级排序' },
+  { icon: 'eval', title: '招投标复核', text: '对比两份投标报价，列出需要重点核实的异常项' },
+  { icon: 'agents', title: '任务拆解', text: '把「上线新审批系统」拆成 5 步实施计划' },
 ]
 const SCENES = [
-  { key: 'kb_qa', name: '制度问答助手', desc: '提示词 + 知识库，回答带引用', icon: 'knowledge' },
-  { key: 'contract_review', name: '合同审查助手', desc: '条款比对、风险标注、留痕', icon: 'approvals' },
-  { key: 'bidding', name: '招投标复核助手', desc: '文件审查、独立复算、线索', icon: 'eval' },
-  { key: 'agent', name: '跨系统业务助手', desc: 'Agent 循环 + 工具 + 审批', icon: 'agents' },
+  { key: 'kb_qa', name: '制度问答助手', icon: 'knowledge' },
+  { key: 'contract_review', name: '合同审查助手', icon: 'approvals' },
+  { key: 'bidding', name: '招投标复核助手', icon: 'eval' },
+  { key: 'agent', name: '跨系统业务助手', icon: 'agents' },
 ]
 
 function failureOf(done) {
@@ -43,10 +43,6 @@ export default function Dashboard() {
   const seqRef = useRef(0)
 
   const meQ = useQuery({ queryKey: ['me'], queryFn: () => api('/auth/me') })
-  const appsQ = useQuery({ queryKey: ['apps'], queryFn: () => api('/apps') })
-  const runsQ = useQuery({ queryKey: ['runs', 'recent'], queryFn: () => api('/runs?limit=6') })
-  const pendingQ = useQuery({ queryKey: ['approvals', 'pending'], queryFn: () => api('/approvals?status=pending'), refetchInterval: 10000 })
-  const usageQ = useQuery({ queryKey: ['usage'], queryFn: () => api('/usage') })
   const providersQ = useQuery({ queryKey: ['providers'], queryFn: () => api('/model-providers') })
   const sessionsQ = useQuery({ queryKey: ['workbench-sessions'], queryFn: () => api('/workbench/sessions'), refetchInterval: 15000 })
 
@@ -59,16 +55,10 @@ export default function Dashboard() {
   useEffect(() => {
     const el = msgsRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [msgs, busy])
+  }, [msgs, busy, activeId])
 
-  const providers = listOf(providersQ.data)
-  const hasChatModel = providers.some((p) => p.model_type === 'chat' && (!p.status || p.status === 'active'))
-
+  const hasChatModel = listOf(providersQ.data).some((p) => p.model_type === 'chat' && (!p.status || p.status === 'active'))
   const sessions = listOf(sessionsQ.data)
-  const apps = listOf(appsQ.data)
-  const recentApps = apps.slice(0, 5)
-  const totals = usageQ.data?.totals || {}
-  const pending = listOf(pendingQ.data)
 
   const patchPending = (patch) => {
     setMsgs((m) => {
@@ -87,6 +77,7 @@ export default function Dashboard() {
   }
 
   const openSession = async (s) => {
+    if (busy) return
     seqRef.current += 1
     setActiveId(s.id); setSessionTitle(s.title || '新对话'); setText(''); setError(''); setMsgs([]); setLoadingSession(true)
     try {
@@ -142,9 +133,6 @@ export default function Dashboard() {
     } finally {
       if (seqRef.current === seq) setBusy(false)
       qc.invalidateQueries({ queryKey: ['workbench-sessions'] })
-      qc.invalidateQueries({ queryKey: ['runs', 'recent'] })
-      qc.invalidateQueries({ queryKey: ['usage'] })
-      qc.invalidateQueries({ queryKey: ['approvals', 'pending'] })
     }
   }
 
@@ -174,238 +162,160 @@ export default function Dashboard() {
 
   if (meQ.data && caps && !caps.builder) return <Navigate to="/portal" replace />
 
-  if (activeId) {
-    return (
-      <div className="stack">
-        <div className="row-between wb-chat-head">
-          <div className="row" style={{ gap: 12, alignItems: 'flex-start' }}>
-            <button className="btn btn-sm" onClick={newChat}><Icon name="plus" size={13} />新对话</button>
-            <div style={{ minWidth: 0 }}>
-              <h1 style={{ margin: 0, fontSize: 19, lineHeight: '26px' }}>{sessionTitle || '新对话'}</h1>
-              <div className="small muted" style={{ marginTop: 2 }}>SuperWork 助手 · 每轮对话都生成可追溯的运行记录</div>
-            </div>
-          </div>
-          <div className="row">
-            <button className="btn" onClick={saveAsApp} disabled={savingApp || !msgs.some((m) => m.role === 'user')} title="把这次解决的问题沉淀为可复用的应用草稿">
-              <Icon name="apps" size={14} />{savingApp ? '生成中...' : '保存为应用'}
-            </button>
-            <button className="btn" onClick={newChat}><Icon name="close" size={13} />返回工作台</button>
-          </div>
-        </div>
-
-        <div className="card wb-chat-card">
-          <div className="wb-chat-msgs" ref={msgsRef}>
-            {loadingSession && <div className="muted" style={{ padding: 12 }}>加载会话...</div>}
-            {!loadingSession && msgs.length === 0 && (
-              <div className="empty" style={{ padding: '40px 12px' }}>
-                <Icon name="sparkles" size={30} />
-                <div style={{ marginTop: 8 }}>直接说出你要解决的问题，我会给出拆解与结果</div>
-              </div>
-            )}
-            {msgs.map((m, i) => m.role === 'user' ? (
-              <div key={i} className="wb-row user"><div className="bubble">{m.text}</div></div>
-            ) : (
-              <div key={i} className="wb-row assistant">
-                <div className="wb-ava"><Icon name="sparkles" size={14} /></div>
-                <div className="wb-ans">
-                  <div className="bubble">
-                    {m.pending ? <span className="muted">正在思考与处理…</span> : m.text}
-                  </div>
-                  {!m.pending && (m.artifacts?.length > 0 || m.runId) && (
-                    <div className="wb-msg-meta">
-                      {m.meta && <Badge tone="warn">{m.meta}</Badge>}
-                      {m.runId && (
-                        m.link
-                          ? <Link to={m.link}>{m.linkLabel || '查看详情 →'}</Link>
-                          : <Link to={`/runs/${m.runId}`}>运行 {String(m.runId).slice(0, 8)} →</Link>
-                      )}
-                      {m.citations?.length > 0 && <span>引用 {m.citations.length} 条</span>}
-                    </div>
-                  )}
-                  {m.artifacts?.length > 0 && (
-                    <div className="wb-artifacts">
-                      {m.artifacts.map((a) => (
-                        <button key={a.id} className="wb-artifact-chip" onClick={() => downloadArtifact(m, a)} title={`下载 ${a.name}`}>
-                          <Icon name="download" size={12} />{a.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-          {!hasChatModel && (
-            <div style={{ padding: '0 16px' }}>
-              <Alert kind="warn">尚未配置可用的 chat 模型，发送后可能无法得到回复。<Link to="/models" style={{ marginLeft: 6 }}>去配置模型 →</Link></Alert>
-            </div>
-          )}
-          <div className="wb-composer wb-chat-composer">
-            <textarea
-              ref={taRef} rows={2} value={text} disabled={busy}
-              placeholder={busy ? '正在处理，请稍候…' : '继续提问，或补充你的要求…（Enter 发送，Shift + Enter 换行）'}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
-            />
-            <div className="wb-composer-foot">
-              <span className="small muted">Enter 发送 · Shift + Enter 换行</span>
-              <button className="btn btn-primary wb-send" onClick={() => send()} disabled={busy || !text.trim()}>
-                <Icon name="play" size={13} />{busy ? '处理中...' : '发送'}
-              </button>
-            </div>
-          </div>
-        </div>
+  const composer = (placeholder, big) => (
+    <div className={`wk-composer ${big ? 'lg' : ''}`}>
+      <textarea
+        ref={taRef} autoFocus={!activeId} rows={big ? 3 : 2} value={text} disabled={busy}
+        placeholder={busy ? '正在处理，请稍候…' : placeholder}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
+      />
+      <div className="wk-composer-foot">
+        <span className="wk-hint">Enter 发送 · Shift + Enter 换行</span>
+        <button className="btn btn-primary wk-send" onClick={() => send()} disabled={busy || !text.trim()}>
+          <Icon name="play" size={13} />{busy ? '处理中...' : '发送'}
+        </button>
       </div>
-    )
-  }
+    </div>
+  )
 
   return (
-    <div className="stack">
-      <div className="wb-home">
-        <div className="wb-hero">
-          <div className="wb-hero-badge"><Icon name="sparkles" size={13} />SuperWork 助手</div>
-          <h2>{greet}，{name}</h2>
-          <div className="wb-sub">直接说出你要解决的问题，我来理解、拆解并给出结果。</div>
-          <div className="wb-composer wb-composer-lg">
-            <textarea
-              ref={taRef} autoFocus rows={3} value={text}
-              placeholder="输入你要解决的问题，例如：帮我梳理一份合同审查清单，按风险等级排序…"
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }}
-            />
-            <div className="wb-composer-foot">
-              <span className="small muted">Enter 发送 · Shift + Enter 换行</span>
-              <button className="btn btn-primary wb-send" onClick={() => send()} disabled={busy || !text.trim()}>
-                <Icon name="play" size={13} />{busy ? '处理中...' : '发送'}
+    <div className="wk-shell">
+      <aside className="wk-rail">
+        <div className="wk-rail-top">
+          <button className="btn btn-primary wk-new" onClick={newChat}><Icon name="plus" size={14} />新对话</button>
+        </div>
+        <div className="wk-rail-scroll">
+          <div className="wk-rail-label">最近对话</div>
+          {sessions.length === 0 && <div className="wk-rail-empty">暂无对话记录</div>}
+          {sessions.map((s) => (
+            <button key={s.id} className={`wk-conv ${activeId === s.id ? 'active' : ''}`} onClick={() => openSession(s)} title={s.title || '新对话'}>
+              <Icon name="sparkles" size={13} />
+              <span className="flex1 ellipsis">{s.title || '新对话'}</span>
+              <span className="wk-conv-time">{fmtTime(s.updated_at).slice(5, 16)}</span>
+            </button>
+          ))}
+        </div>
+        <div className="wk-rail-foot">
+          <div className="wk-rail-label">从场景创建应用</div>
+          {SCENES.map((s) => (
+            <button key={s.key} className="wk-scene-link" onClick={() => quickStart(s.key)}>
+              <Icon name={s.icon} size={13} />
+              <span className="flex1 ellipsis">{s.name}</span>
+              <Icon name="chevronRight" size={11} />
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      <section className="wk-main">
+        <header className="wk-top">
+          <div className="row" style={{ gap: 10, minWidth: 0 }}>
+            {activeId && (
+              <button className="wk-iconbtn" onClick={newChat} title="返回工作台">
+                <Icon name="chevronRight" size={16} style={{ transform: 'rotate(180deg)' }} />
               </button>
+            )}
+            <span className="wk-avatar"><Icon name="sparkles" size={16} /></span>
+            <div style={{ minWidth: 0 }}>
+              <div className="wk-top-title ellipsis">{activeId ? (sessionTitle || '新对话') : 'SuperWork 助手'}</div>
+              <div className="wk-top-sub ellipsis">{activeId ? '对话会话 · 自动保存记录并生成可追溯运行' : '智能工作台 · 直接输入你要解决的问题'}</div>
             </div>
           </div>
-          {error && <div style={{ marginTop: 10, textAlign: 'left' }}><Alert kind="error">{error}</Alert></div>}
-          {!hasChatModel && (
-            <div style={{ marginTop: 10, textAlign: 'left' }}>
-              <Alert kind="warn">尚未配置可用的 chat 模型，发送前请先到 <Link to="/models">模型</Link> 添加并启用模型服务。</Alert>
+          {activeId && (
+            <div className="row" style={{ flexShrink: 0 }}>
+              <button className="btn btn-sm" onClick={saveAsApp} disabled={savingApp || !msgs.some((m) => m.role === 'user')} title="把这次解决的问题沉淀为可复用的应用草稿">
+                <Icon name="apps" size={13} />{savingApp ? '生成中...' : '保存为应用'}
+              </button>
             </div>
           )}
-          <div className="wb-examples">
-            {EXAMPLES.map((ex) => (
-              <button key={ex} className="wb-example" onClick={() => { setText(ex); taRef.current?.focus() }}>{ex}</button>
-            ))}
-          </div>
-          <div className="wb-home-note small muted">对话解决过一次的问题，可在会话里点「保存为应用」沉淀成可复用助手。</div>
-        </div>
-      </div>
+        </header>
 
-      <div className="wb-home-grid">
-        <div className="stack">
-          <div className="card">
-            <div className="row-between" style={{ marginBottom: 6 }}>
-              <div className="card-title" style={{ margin: 0 }}>最近对话</div>
-              <button className="btn btn-sm btn-ghost" onClick={newChat}><Icon name="plus" size={13} />新对话</button>
-            </div>
-            {sessions.length === 0 ? (
-              <div className="empty" style={{ padding: '22px 10px' }}>
-                <div>还没有对话记录，在上方输入你的问题开始第一次任务</div>
+        {!activeId ? (
+          <div className="wk-empty">
+            <div className="wk-empty-inner">
+              <div className="wk-greet">{greet}，{name}</div>
+              <div className="wk-greet-sub">今天想让我帮你解决什么问题？</div>
+              {composer('输入你要解决的问题，例如：帮我梳理一份合同审查清单，按风险等级排序…', true)}
+              {error && <div style={{ marginTop: 10 }}><Alert kind="error">{error}</Alert></div>}
+              {!hasChatModel && (
+                <div style={{ marginTop: 10 }}>
+                  <Alert kind="warn">尚未配置可用的 chat 模型，发送前请先到 <Link to="/models">模型</Link> 添加并启用模型服务。</Alert>
+                </div>
+              )}
+              <div className="wk-suggest-grid">
+                {SUGGESTIONS.map((s) => (
+                  <button key={s.title} className="wk-suggest" onClick={() => send(s.text)} disabled={busy}>
+                    <span className="wk-suggest-ico"><Icon name={s.icon} size={16} /></span>
+                    <span style={{ minWidth: 0 }}>
+                      <span className="wk-suggest-title">{s.title}</span>
+                      <span className="wk-suggest-text">{s.text}</span>
+                    </span>
+                  </button>
+                ))}
               </div>
-            ) : sessions.slice(0, 8).map((s) => (
-              <div key={s.id} className="wb-session-row">
-                <button className="wb-session-title" onClick={() => openSession(s)} title={s.title || '新对话'}>
-                  <Icon name="sparkles" size={13} style={{ marginRight: 6, color: 'var(--brand)' }} />{s.title || '新对话'}
-                </button>
-                <span className="row" style={{ gap: 8, flexShrink: 0 }}>
-                  <span className="small muted nowrap">{fmtTime(s.updated_at)}</span>
-                  <button className="btn btn-sm" onClick={() => openSession(s)}>继续</button>
-                </span>
+              <div className="wk-footnote">对话解决过一次的问题，可在会话右上角「保存为应用」沉淀成可复用助手。</div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="wk-thread" ref={msgsRef}>
+              <div className="wk-thread-inner">
+                {loadingSession && <div className="muted" style={{ padding: 12 }}>加载会话...</div>}
+                {!loadingSession && msgs.length === 0 && (
+                  <div className="wk-thread-empty">
+                    <span className="wk-avatar lg"><Icon name="sparkles" size={20} /></span>
+                    <div style={{ marginTop: 10 }}>直接说出你要解决的问题，我会给出拆解与结果</div>
+                  </div>
+                )}
+                {msgs.map((m, i) => m.role === 'user' ? (
+                  <div key={i} className="wk-msg user"><div className="wk-bubble">{m.text}</div></div>
+                ) : (
+                  <div key={i} className="wk-msg assistant">
+                    <div className="wk-msg-ava"><Icon name="sparkles" size={14} /></div>
+                    <div className="wk-msg-body">
+                      <div className="wk-bubble">
+                        {m.pending ? <span className="wk-thinking"><i /><i /><i /></span> : m.text}
+                      </div>
+                      {!m.pending && (m.artifacts?.length > 0 || m.runId) && (
+                        <div className="wk-msg-meta">
+                          {m.meta && <Badge tone="warn">{m.meta}</Badge>}
+                          {m.runId && (
+                            m.link
+                              ? <Link to={m.link}>{m.linkLabel || '查看详情 →'}</Link>
+                              : <Link to={`/runs/${m.runId}`}>查看运行 {String(m.runId).slice(0, 8)} →</Link>
+                          )}
+                          {m.citations?.length > 0 && <span>引用 {m.citations.length} 条</span>}
+                        </div>
+                      )}
+                      {m.artifacts?.length > 0 && (
+                        <div className="wk-artifacts">
+                          {m.artifacts.map((a) => (
+                            <button key={a.id} className="wk-artifact" onClick={() => downloadArtifact(m, a)} title={`下载 ${a.name}`}>
+                              <Icon name="download" size={12} />{a.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-
-          <div className="card">
-            <div className="row-between" style={{ marginBottom: 10 }}>
-              <div className="card-title" style={{ margin: 0 }}>最近应用</div>
-              <Link to="/apps" className="small">全部应用 →</Link>
             </div>
-            {recentApps.length === 0 ? (
-              <div className="empty" style={{ padding: '20px 12px' }}>
-                <Icon name="apps" size={26} />
-                <div style={{ marginTop: 4 }}>还没有应用，可以继续对话后「保存为应用」</div>
+            <div className="wk-input-dock">
+              <div className="wk-input-inner">
+                {error && <div style={{ marginBottom: 8 }}><Alert kind="error">{error}</Alert></div>}
+                {!hasChatModel && (
+                  <div style={{ marginBottom: 8 }}>
+                    <Alert kind="warn">尚未配置可用的 chat 模型，发送后可能无法得到回复。<Link to="/models" style={{ marginLeft: 6 }}>去配置模型 →</Link></Alert>
+                  </div>
+                )}
+                {composer('继续提问，或补充你的要求…', false)}
               </div>
-            ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead><tr><th>应用</th><th>模式</th><th>状态</th><th>更新时间</th><th></th></tr></thead>
-                  <tbody>
-                    {recentApps.map((a) => (
-                      <tr key={a.id}>
-                        <td><Link to={`/apps/${a.id}`} style={{ fontWeight: 500 }}>{a.name}</Link><div className="cell-sub mono">{a.key}</div></td>
-                        <td><Badge tone="muted">{({ standard: '问答', workflow: '流程', agent: 'Agent', multi_agent: '多 Agent', claw: '工作区' })[a.kind] || a.kind}</Badge></td>
-                        <td><StatusBadge status={a.status} /></td>
-                        <td className="small muted nowrap">{fmtTime(a.updated_at)}</td>
-                        <td className="actions-cell"><Link className="btn btn-sm" to={`/apps/${a.id}`}>打开</Link></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div>
-          <div className="wb-side-card">
-            <div className="row-between" style={{ marginBottom: 8 }}>
-              <div className="card-title" style={{ margin: 0, fontSize: 14 }}>待办</div>
-              <Link to="/approvals" className="small">审批中心 →</Link>
             </div>
-            {pending.length === 0 ? <div className="small muted">暂无待审批</div> : pending.slice(0, 4).map((a) => (
-              <Link key={a.id} to={a.run_id ? `/runs/${a.run_id}` : '/approvals'} className="wb-todo">
-                <span className="row" style={{ gap: 6, minWidth: 0, flexWrap: 'nowrap' }}><span className="dot warn" /><span className="fs13 ellipsis">{a.summary}</span></span>
-                <span className="small muted nowrap">{fmtTime(a.created_at).slice(5, 16)}</span>
-              </Link>
-            ))}
-          </div>
-
-          <div className="wb-side-card">
-            <div className="row-between" style={{ marginBottom: 8 }}>
-              <div className="card-title" style={{ margin: 0, fontSize: 14 }}>最近运行</div>
-              <Link to="/runs" className="small">运行台 →</Link>
-            </div>
-            {listOf(runsQ.data).length === 0 ? <div className="small muted">暂无运行</div> : listOf(runsQ.data).slice(0, 5).map((r) => (
-              <Link key={r.id} to={`/runs/${r.id}`} className="wb-todo">
-                <span className="row" style={{ gap: 6, minWidth: 0, flexWrap: 'nowrap' }}><StatusBadge status={r.status} /><span className="mono small ellipsis">{r.root_ref}</span></span>
-                <span className="small muted nowrap">{fmtTime(r.created_at).slice(5, 16)}</span>
-              </Link>
-            ))}
-          </div>
-
-          <div className="wb-side-card">
-            <div className="row-between" style={{ marginBottom: 8 }}>
-              <div className="card-title" style={{ margin: 0, fontSize: 14 }}>从场景创建应用</div>
-              <Link to="/templates" className="small">更多模板 →</Link>
-            </div>
-            {SCENES.map((s) => (
-              <button key={s.key} className="wb-side-link" onClick={() => quickStart(s.key)} title={s.desc}>
-                <span className="ico"><Icon name={s.icon} size={12} /></span>
-                <span style={{ minWidth: 0, flex: 1 }}>
-                  <span style={{ fontWeight: 500, color: 'var(--ink)' }}>{s.name}</span>
-                  <span className="small muted" style={{ marginLeft: 6 }}>{s.desc}</span>
-                </span>
-                <Icon name="chevronRight" size={12} />
-              </button>
-            ))}
-          </div>
-
-          <div className="wb-side-card">
-            <div className="row-between" style={{ marginBottom: 8 }}>
-              <div className="card-title" style={{ margin: 0, fontSize: 14 }}>用量</div>
-              <Link to="/billing" className="small">计费资源 →</Link>
-            </div>
-            <div className="row-between" style={{ padding: '3px 0' }}><span className="small muted">模型 Token</span><b className="fs13">{fmtNum(totals.model_tokens)}</b></div>
-            <div className="row-between" style={{ padding: '3px 0' }}><span className="small muted">工具调用</span><b className="fs13">{fmtNum(totals.tool_calls)}</b></div>
-            <div className="quota-bar" style={{ marginTop: 8 }}><i style={{ width: `${Math.min(100, Math.round(((usageQ.data?.pu_equivalent || 0) % 1000) / 10))}%` }} /></div>
-            <div className="small muted" style={{ marginTop: 4 }}>PU 等价用量 {fmtNum(usageQ.data?.pu_equivalent)}</div>
-          </div>
-        </div>
-      </div>
+          </>
+        )}
+      </section>
     </div>
   )
 }
