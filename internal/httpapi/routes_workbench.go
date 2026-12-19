@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,7 +17,10 @@ import (
 	"superwork/internal/apps"
 	"superwork/internal/audit"
 	"superwork/internal/capability"
+	"superwork/internal/identity"
 	"superwork/internal/registry"
+	"superwork/internal/run"
+	"superwork/internal/store"
 )
 
 // ---------- user preference: 专业模式（仅 UI 偏好，不参与鉴权） ----------
@@ -280,6 +284,185 @@ func truncate(s string, n int) string {
 }
 
 func (a *API) handleDeleteTriggerPlaceholder() {}
+
+// ---------- intelligent workbench: agent chat ----------
+
+const (
+	workbenchAppKey        = "superwork-assistant"
+	workbenchCallableKey   = "workbench.assistant"
+	workbenchCallableRef   = "agent://" + workbenchCallableKey
+	workbenchAssistantName = "SuperWork 助手"
+	workbenchInstruction   = "你是 SuperWork 智能工作台助手。用户会直接提出要解决的问题或任务。" +
+		"请先理解目标，必要时简洁澄清；基于已知信息给出清晰、可执行的结论与步骤；不确定时明确说明，不编造。" +
+		"涉及写操作或外部工具时遵守平台审批；回答使用中文。"
+)
+
+// ensureWorkbenchApp returns the tenant's built-in workbench assistant app, provisioning it on
+// first use (default space + published agent callable + published agent app).
+func (a *API) ensureWorkbenchApp(c *gin.Context, p *identity.Principal) (*apps.App, error) {
+	ctx := c.Request.Context()
+	var id uuid.UUID
+	err := a.st.Pool.QueryRow(ctx, `SELECT id FROM apps WHERE tenant_id=$1 AND key=$2`, p.TenantID, workbenchAppKey).Scan(&id)
+	if err == nil {
+		app, gerr := a.apps.GetApp(ctx, p.TenantID, id)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if app.Status != "published" {
+			updated, perr := a.apps.PublishNow(ctx, p.TenantID, id, p.UserID, nil)
+			if perr != nil {
+				return nil, perr
+			}
+			return updated, nil
+		}
+		return app, nil
+	}
+	if !store.IsNoRows(err) {
+		return nil, err
+	}
+	spaceID, err := a.defaultSpace(c)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, rerr := a.reg.Resolve(ctx, p.TenantID, workbenchCallableRef); rerr != nil {
+		_, _, cerr := a.reg.Create(ctx, p.TenantID, spaceID, "agent", workbenchCallableKey, workbenchAssistantName,
+			"智能工作台默认助手：直接对话解决任务", map[string]any{
+				"instruction": workbenchInstruction, "model": "",
+			}, true)
+		if cerr != nil {
+			if ae, ok := cerr.(*apperr.E); !ok || ae.Code != apperr.CodeConflict {
+				return nil, cerr
+			}
+		}
+	}
+	app, cerr := a.apps.CreateApp(ctx, p, apps.AppInput{
+		Key: workbenchAppKey, Name: workbenchAssistantName, Description: "智能工作台默认助手：直接对话解决任务",
+		Kind: "agent", CallableRef: workbenchCallableRef, SpaceID: spaceID.String(),
+		Config: map[string]any{
+			"model": "", "prompt": "", "welcome": "你好，我是 SuperWork 助手，直接告诉我你要解决的问题。",
+			"examples": []string{}, "knowledge": []string{},
+		},
+	})
+	if cerr != nil {
+		if ae, ok := cerr.(*apperr.E); ok && ae.Code == apperr.CodeConflict {
+			// lost a provisioning race: reload existing app
+			if qerr := a.st.Pool.QueryRow(ctx, `SELECT id FROM apps WHERE tenant_id=$1 AND key=$2`, p.TenantID, workbenchAppKey).Scan(&id); qerr != nil {
+				return nil, qerr
+			}
+			existing, gerr := a.apps.GetApp(ctx, p.TenantID, id)
+			if gerr != nil {
+				return nil, gerr
+			}
+			if existing.Status != "published" {
+				if updated, perr := a.apps.PublishNow(ctx, p.TenantID, id, p.UserID, nil); perr == nil {
+					return updated, nil
+				}
+			}
+			return existing, nil
+		}
+		return nil, cerr
+	}
+	published, perr := a.apps.PublishNow(ctx, p.TenantID, app.ID, p.UserID, nil)
+	if perr != nil {
+		return nil, perr
+	}
+	a.audit(c, "workbench.assistant.provision", "app", published.ID.String(), "ok", map[string]any{"callable": workbenchCallableRef})
+	return published, nil
+}
+
+// handleWorkbenchChat sends a user message to the workbench assistant (creating a session on the
+// first message) and returns the queued run. Reuses portal sessions/messages + run pipeline.
+func (a *API) handleWorkbenchChat(c *gin.Context) {
+	var in struct {
+		Text      string `json:"text"`
+		SessionID string `json:"session_id"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	text := strings.TrimSpace(in.Text)
+	if text == "" {
+		a.fail(c, apperr.New(apperr.CodeValidation, "请输入你要解决的问题"))
+		return
+	}
+	if len([]rune(text)) > 4000 {
+		a.fail(c, apperr.New(apperr.CodeValidation, "单条消息不能超过 4000 字"))
+		return
+	}
+	p := principal(c)
+	ctx := c.Request.Context()
+	caps, err := a.caps.Resolve(ctx, p.UserID, p.TenantID)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	if !caps.Builder {
+		a.fail(c, apperr.New(apperr.CodeForbidden, "当前账号没有使用智能工作台的权限，请前往 AgentPortal"))
+		return
+	}
+	app, err := a.ensureWorkbenchApp(c, p)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	var sessionID uuid.UUID
+	if strings.TrimSpace(in.SessionID) != "" {
+		sid, perr := uuid.Parse(in.SessionID)
+		if perr != nil {
+			a.fail(c, apperr.New(apperr.CodeValidation, "session_id 非法"))
+			return
+		}
+		sess, gerr := a.res.GetSession(ctx, p, sid)
+		if gerr != nil {
+			a.fail(c, gerr)
+			return
+		}
+		if fmt.Sprint(sess["app_id"]) != app.ID.String() {
+			a.fail(c, apperr.New(apperr.CodeValidation, "会话不属于工作台助手"))
+			return
+		}
+		sessionID = sid
+	} else {
+		sess, cerr := a.res.CreateSession(ctx, p, app.ID, "")
+		if cerr != nil {
+			a.fail(c, cerr)
+			return
+		}
+		sessionID, _ = uuid.Parse(fmt.Sprint(sess["id"]))
+	}
+	appID := app.ID
+	r, err := a.runs.CreateRun(ctx, p, run.CreateRunInput{AppID: &appID, SessionID: &sessionID, Input: map[string]any{"input": text}})
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "workbench.chat", "session", sessionID.String(), "ok", map[string]any{"run_id": r.ID, "chars": len([]rune(text))})
+	c.JSON(201, gin.H{"app_id": app.ID, "session_id": sessionID, "run": r})
+}
+
+// handleWorkbenchSessions lists the current user's workbench assistant conversations.
+func (a *API) handleWorkbenchSessions(c *gin.Context) {
+	p := principal(c)
+	rows, err := a.st.Pool.Query(c.Request.Context(), `SELECT s.id,s.app_id,s.title,s.created_at,s.updated_at
+		FROM sessions s JOIN apps a ON a.id=s.app_id
+		WHERE s.tenant_id=$1 AND s.user_id=$2 AND a.key=$3
+		ORDER BY s.updated_at DESC LIMIT 30`, p.TenantID, p.UserID, workbenchAppKey)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, appID uuid.UUID
+		var title string
+		var created, updated time.Time
+		if serr := rows.Scan(&id, &appID, &title, &created, &updated); serr == nil {
+			out = append(out, map[string]any{"id": id, "app_id": appID, "title": title, "created_at": created, "updated_at": updated})
+		}
+	}
+	c.JSON(200, gin.H{"items": out})
+}
 
 // ---------- run artifacts ----------
 

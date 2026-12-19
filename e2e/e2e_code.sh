@@ -104,3 +104,22 @@ for SC in kb_qa contract_review bidding agent blank; do
 done
 AUTO=$(call POST /workbench/quick-start '{"scenario":"smart","prompt":"帮我做一个合同审查助手"}')
 assert_eq "$(echo "$AUTO" | jget 'd["scenario"]')" "contract_review" "工作台自动识别「合同」意图为 contract_review"
+
+echo "== 28. 智能工作台：对话式解决问题（内置助手 / 多轮上下文 / 会话列表 / 保存为应用） =="
+CHAT1=$(call POST /workbench/chat '{"text":"用三句话说明合同审查的关键步骤"}')
+CH_SID=$(echo "$CHAT1" | jget 'd["session_id"]'); CH_RID=$(echo "$CHAT1" | jget 'd["run"]["id"]'); CH_APP=$(echo "$CHAT1" | jget 'd["app_id"]')
+assert_eq "$(wait_run "$CH_RID" succeeded failed)" "succeeded" "工作台对话首轮运行成功"
+assert_eq "$(call GET "/apps/$CH_APP" | jget 'd["key"]')" "superwork-assistant" "首次对话自动创建内置 SuperWork 助手应用"
+assert_eq "$(call GET "/apps/$CH_APP" | jget 'd["status"]')" "published" "内置工作台助手自动发布"
+assert_eq "$(call GET "/runs/$CH_RID" | jget 'len(d["output"]["content"]) > 0')" "True" "工作台助手返回非空文本回复"
+CHAT2=$(call POST /workbench/chat "{\"text\":\"再精简成两点\",\"session_id\":\"$CH_SID\"}")
+CH_RID2=$(echo "$CHAT2" | jget 'd["run"]["id"]')
+assert_eq "$(echo "$CHAT2" | jget 'd["session_id"]')" "$CH_SID" "同一会话继续追问复用 session_id"
+assert_eq "$(wait_run "$CH_RID2" succeeded failed)" "succeeded" "工作台多轮追问运行成功"
+SESS=$(call GET "/sessions/$CH_SID")
+assert_eq "$(echo "$SESS" | jget 'len(d["messages"])')" "4" "会话落库 4 条消息（2 问 2 答）"
+assert_eq "$(echo "$SESS" | jget 'd["messages"][1]["role"]')" "assistant" "消息顺序为 user/assistant/user/assistant"
+WB_LIST=$(call GET /workbench/sessions)
+assert_contains "$(echo "$WB_LIST" | jget '[s["id"] for s in d["items"]]')" "$CH_SID" "工作台最近对话列表包含新会话"
+assert_eq "$(code_of POST /workbench/chat '{"text":""}')" "400" "空消息被拒绝"
+assert_eq "$(code_of POST /workbench/chat '{"text":"hi","session_id":"00000000-0000-0000-0000-000000000000"}')" "404" "不存在会话被拒绝"

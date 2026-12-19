@@ -33,6 +33,8 @@ func (a *API) RegisterRoutes(r *gin.Engine) {
 		g.PUT("/admin/features", a.handleUpdateFeatures)
 		g.GET("/code/status", a.handleCodeStatus)
 		g.POST("/workbench/quick-start", a.handleWorkbenchQuickStart)
+		g.POST("/workbench/chat", a.handleWorkbenchChat)
+		g.GET("/workbench/sessions", a.handleWorkbenchSessions)
 		g.POST("/api-keys", a.handleCreateAPIKey)
 		g.GET("/api-keys", a.handleListAPIKeys)
 		g.DELETE("/api-keys/:id", a.handleDeleteAPIKey)

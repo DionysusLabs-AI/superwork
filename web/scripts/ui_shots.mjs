@@ -46,6 +46,18 @@ await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 
 await page.waitForLoadState('networkidle').catch(() => {})
 await shot('02-workbench', true)
 
+// 试一轮工作台对话（输入问题 → 助手回答），验证 agent 输入框与消息流
+const exBtn = page.locator('.wb-example').first()
+if (await exBtn.count()) {
+  await exBtn.click()
+  await page.locator('.wb-send').first().click()
+  await page.waitForSelector('.wb-msg-meta', { timeout: 15000 }).catch(() => {})
+  await page.waitForTimeout(700)
+  await shot('02a-workbench-chat', true)
+  await page.getByRole('button', { name: /返回工作台/ }).first().click().catch(() => {})
+  await page.waitForTimeout(500)
+}
+
 // 开启专业模式（顶栏开关），截图专业模式工作台与代码沙箱等入口
 const proToggle = page.locator('header .pro-toggle').first()
 if (await proToggle.count()) {

@@ -68,7 +68,9 @@ func (s *Service) Execute(rc *callable.RunContext, c *registry.Callable, v *regi
 	// load or initialize messages
 	msgs := decodeMessages(st["messages"])
 	if len(msgs) == 0 {
-		msgs = []modelgw.Message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: initialUserContent(args)}}
+		msgs = []modelgw.Message{{Role: "system", Content: systemPrompt}}
+		msgs = append(msgs, s.sessionHistory(rc)...)
+		msgs = append(msgs, modelgw.Message{Role: "user", Content: initialUserContent(args)})
 	}
 
 	// build tool bindings
@@ -220,6 +222,37 @@ func (s *Service) Execute(rc *callable.RunContext, c *registry.Callable, v *regi
 		rc.Emit(events.MessageCompleted, map[string]any{"role": "assistant", "content": content, "step": step})
 		return result, nil
 	}
+}
+
+// sessionHistory loads previous user/assistant messages of the current session so agent apps
+// keep multi-turn context (matching standard apps). Runs before the current run only.
+func (s *Service) sessionHistory(rc *callable.RunContext) []modelgw.Message {
+	if rc.SessionID == nil || s.st == nil {
+		return nil
+	}
+	rows, err := s.st.Pool.Query(rc.Ctx, `SELECT role, content FROM messages
+		WHERE session_id=$1 AND (run_id IS NULL OR run_id <> $2) AND created_at <= now()
+		ORDER BY created_at DESC LIMIT 20`, *rc.SessionID, rc.RunID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var hist []modelgw.Message
+	for rows.Next() {
+		var role string
+		var content []byte
+		if err := rows.Scan(&role, &content); err != nil || (role != "user" && role != "assistant") {
+			continue
+		}
+		var co map[string]any
+		_ = json.Unmarshal(content, &co)
+		t, _ := co["text"].(string)
+		if strings.TrimSpace(t) == "" {
+			continue
+		}
+		hist = append([]modelgw.Message{{Role: role, Content: t}}, hist...)
+	}
+	return hist
 }
 
 func (s *Service) persistMessage(rc *callable.RunContext, content string, citations any) {
