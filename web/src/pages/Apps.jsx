@@ -5,12 +5,13 @@ import { api, listOf, fmtTime, getActiveSpaceId } from '../api'
 import { Alert, Badge, Field, Modal, StatusBadge, toast } from '../ui'
 import Icon from '../icons'
 
+// 分层：常用三种模式直接展示；多 Agent / Claw 放在「高级模式」里，并受租户能力开关控制
 const MODES = [
-  { key: 'standard', label: '标准', desc: '模型 + 提示词 + 知识库 + 显式挂载工具，无沙箱，回复稳定' },
-  { key: 'workflow', label: '单工作流', desc: '指定已发布 workflow 响应所有对话，确定性流程' },
-  { key: 'agent', label: 'Agent', desc: '自主规划、工具调用、写操作审批' },
-  { key: 'multi_agent', label: '多 Agent', desc: '主控 Agent 委派子 Agent（≤20）协同' },
-  { key: 'claw', label: 'Claw 等价', desc: '本地沙箱 + 内置工具 Read/Write/Edit/Glob/Grep/Bash' },
+  { key: 'standard', label: '标准问答', desc: '模型 + 提示词 + 知识库 + 显式挂载工具，无沙箱，回复稳定', tier: 'common' },
+  { key: 'workflow', label: '单工作流', desc: '指定已发布 workflow 响应所有对话，确定性流程', tier: 'common' },
+  { key: 'agent', label: 'Agent', desc: '自主规划、工具调用、写操作审批', tier: 'common' },
+  { key: 'multi_agent', label: '多 Agent', desc: '主控 Agent 委派子 Agent（≤20）协同', tier: 'advanced', cap: 'multi_agent', capLabel: '多 Agent 能力未开启（管理员在运维管理开启）' },
+  { key: 'claw', label: '本地工作区', desc: '本地隔离工作区 + 内置工具 Read/Write/Edit/Glob/Grep/Bash（离线禁用联网）', tier: 'advanced', cap: 'claw', capLabel: '本地工作区能力未开启（管理员在运维管理开启）' },
 ]
 const KIND_LABEL = Object.fromEntries(MODES.map((m) => [m.key, m.label]))
 
@@ -21,10 +22,13 @@ export default function Apps() {
   const apps = useQuery({ queryKey: ['apps', spaceId], queryFn: () => api('/apps' + (spaceId ? `?space_id=${spaceId}` : '')), refetchInterval: 8000 })
   const workflows = useQuery({ queryKey: ['callables', 'workflow'], queryFn: () => api('/callables?kind=workflow') })
   const agents = useQuery({ queryKey: ['callables', 'agent'], queryFn: () => api('/callables?kind=agent') })
+  const meQ = useQuery({ queryKey: ['me'], queryFn: () => api('/auth/me') })
+  const caps = meQ.data?.capabilities || {}
   const [status, setStatus] = useState('')
   const [kindF, setKindF] = useState('')
   const [q, setQ] = useState('')
   const [show, setShow] = useState(false)
+  const [advOpen, setAdvOpen] = useState(false)
   const [err, setErr] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const EMPTY = { key: '', name: '', description: '', kind: 'standard', callable_ref: '', prompt: '', welcome: '你好，请问有什么可以帮你？', model: '' }
@@ -32,10 +36,15 @@ export default function Apps() {
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
   const refs = form.kind === 'workflow' ? listOf(workflows.data) : listOf(agents.data)
   const needsRef = form.kind !== 'standard'
+  const modeLocked = (m) => m.cap && !caps[m.cap]
 
-  useEffect(() => { if (!show) { setErr('') } }, [show])
+  useEffect(() => { if (!show) { setErr(''); setAdvOpen(false) } }, [show])
 
-  const openCreate = (kind = 'standard') => { setForm({ ...EMPTY, kind }); setErr(''); setShow(true) }
+  const openCreate = (kind = 'standard') => {
+    const m = MODES.find((x) => x.key === kind)
+    if (m?.tier === 'advanced') setAdvOpen(true)
+    setForm({ ...EMPTY, kind }); setErr(''); setShow(true)
+  }
 
   const create = async (e) => {
     e.preventDefault(); setErr('')
@@ -54,6 +63,21 @@ export default function Apps() {
 
   const all = listOf(apps.data)
   const list = all.filter((a) => (!status || a.status === status) && (!kindF || a.kind === kindF) && (!q.trim() || (a.name + a.key + (a.description || '')).toLowerCase().includes(q.trim().toLowerCase())))
+  const commonModes = MODES.filter((m) => m.tier === 'common')
+  const advModes = MODES.filter((m) => m.tier === 'advanced')
+
+  const modeCard = (m) => {
+    const locked = modeLocked(m)
+    return (
+      <button type="button" key={m.key} disabled={locked}
+        className={`mode-card ${form.kind === m.key ? 'active' : ''} ${locked ? 'locked' : ''}`}
+        title={locked ? m.capLabel : m.desc}
+        onClick={() => !locked && setForm({ ...form, kind: m.key, callable_ref: '' })}>
+        <div className="m-title">{m.label}{form.kind === m.key && <Icon name="check" size={14} style={{ color: 'var(--brand)' }} />}</div>
+        <div className="m-desc">{locked ? m.capLabel : m.desc}</div>
+      </button>
+    )
+  }
 
   return (
     <div>
@@ -76,7 +100,7 @@ export default function Apps() {
         </div>
         <select className="input" style={{ width: 140 }} value={kindF} onChange={(e) => setKindF(e.target.value)}>
           <option value="">全部模式</option>
-          {MODES.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+          {MODES.filter((m) => !modeLocked(m)).map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
         </select>
         <div className="spacer" />
         <div className="search-box">
@@ -89,8 +113,8 @@ export default function Apps() {
         {list.length === 0 ? (
           <div className="empty" style={{ padding: '44px 16px' }}>
             <Icon name="apps" size={34} />
-            <div style={{ marginBottom: 12 }}>{all.length === 0 ? '还没有应用，选择一种模式开始创建' : '没有符合筛选条件的应用'}</div>
-            {all.length === 0 && <button className="btn btn-primary" onClick={() => openCreate('standard')}><Icon name="plus" size={15} />新建应用</button>}
+            <div style={{ marginBottom: 12 }}>{all.length === 0 ? '还没有应用，可以到工作台一句话生成，或选择一种模式手动创建' : '没有符合筛选条件的应用'}</div>
+            {all.length === 0 && <div className="row" style={{ justifyContent: 'center' }}><Link className="btn" to="/">去工作台生成</Link><button className="btn btn-primary" onClick={() => openCreate('standard')}><Icon name="plus" size={15} />新建应用</button></div>}
           </div>
         ) : (
           <div className="table-wrap">
@@ -126,14 +150,22 @@ export default function Apps() {
           <form onSubmit={create} style={{ marginTop: 6 }}>
             <div className="field">
               <label>应用模式</label>
-              <div className="mode-grid">
-                {MODES.map((m) => (
-                  <button type="button" key={m.key} className={`mode-card ${form.kind === m.key ? 'active' : ''}`} onClick={() => setForm({ ...form, kind: m.key, callable_ref: '' })}>
-                    <div className="m-title">{m.label}{form.kind === m.key && <Icon name="check" size={14} style={{ color: 'var(--brand)' }} />}</div>
-                    <div className="m-desc">{m.desc}</div>
-                  </button>
-                ))}
+              <div className="mode-grid mode-grid-3">
+                {commonModes.map(modeCard)}
               </div>
+              <button type="button" className="adv-panel-toggle" onClick={() => setAdvOpen((v) => !v)}>
+                <Icon name={advOpen ? 'chevron' : 'chevronRight'} size={12} />
+                <span>高级模式（多 Agent 协同 / 本地隔离工作区）</span>
+                <span className="adv-tag">专业用户</span>
+              </button>
+              {advOpen && (
+                <div className="adv-panel-box">
+                  <div className="mode-grid mode-grid-2">
+                    {advModes.map(modeCard)}
+                  </div>
+                  <div className="small muted" style={{ marginTop: 8 }}>高级模式依赖租户能力开关与独立沙箱服务；不确定先用标准问答或 Agent，之后可切换。</div>
+                </div>
+              )}
             </div>
             <div className="form-row" style={{ marginTop: 14 }}>
               <Field label="应用标识 key" hint="租户内唯一，仅字母数字 _ . -"><input className="input" value={form.key} onChange={set('key')} placeholder="如 contract-assistant" required /></Field>
@@ -141,7 +173,7 @@ export default function Apps() {
             </div>
             <Field label="描述"><input className="input" value={form.description} onChange={set('description')} placeholder="简要说明应用用途" /></Field>
             {needsRef && (
-              <Field label={`绑定可调用体（已发布 ${form.kind === 'workflow' ? '工作流' : 'Agent'}）`} hint={form.kind === 'claw' ? 'Claw 模式需绑定在 Agent 管理中声明了 builtin_tools 的 Agent' : form.kind === 'multi_agent' ? '多 Agent 模式需绑定声明了 sub_agents 的 Agent' : '发布前校验要求该 callable 已发布'}>
+              <Field label={`绑定可调用体（已发布 ${form.kind === 'workflow' ? '工作流' : 'Agent'}）`} hint={form.kind === 'claw' ? '本地工作区模式需绑定在 Agent 管理中声明了 builtin_tools 的 Agent' : form.kind === 'multi_agent' ? '多 Agent 模式需绑定声明了 sub_agents 的 Agent' : '发布前校验要求该 callable 已发布'}>
                 <select className="input" value={form.callable_ref} onChange={set('callable_ref')}>
                   <option value="">请选择</option>
                   {refs.map((c) => <option key={c.id} value={c.ref}>{c.ref} · {c.title || c.key}（v{c.current_version}）</option>)}

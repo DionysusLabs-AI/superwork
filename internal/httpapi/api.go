@@ -19,6 +19,7 @@ import (
 	"superwork/internal/authz"
 	"superwork/internal/cache"
 	"superwork/internal/callable"
+	"superwork/internal/capability"
 	"superwork/internal/config"
 	"superwork/internal/credential"
 	"superwork/internal/eval"
@@ -64,6 +65,7 @@ type API struct {
 	safety   *safety.Service
 	obj      *objstore.Store
 	sandbox  *sandbox.Service
+	caps     *capability.Service
 	reqCount uint64
 }
 
@@ -90,10 +92,11 @@ type Deps struct {
 	Safety  *safety.Service
 	Obj     *objstore.Store
 	Sandbox *sandbox.Service
+	Caps    *capability.Service
 }
 
 func New(d Deps) *API {
-	return &API{cfg: d.Cfg, st: d.St, id: d.ID, auth: d.Auth, reg: d.Reg, runs: d.Runs, appr: d.Appr, aud: d.Aud, quota: d.Quota, mw: d.Model, cred: d.Cred, know: d.Know, tc: d.TC, apps: d.Apps, res: d.Res, eval: d.Eval, lic: d.Lic, pack: d.Pack, cache: d.Cache, safety: d.Safety, obj: d.Obj, sandbox: d.Sandbox}
+	return &API{cfg: d.Cfg, st: d.St, id: d.ID, auth: d.Auth, reg: d.Reg, runs: d.Runs, appr: d.Appr, aud: d.Aud, quota: d.Quota, mw: d.Model, cred: d.Cred, know: d.Know, tc: d.TC, apps: d.Apps, res: d.Res, eval: d.Eval, lic: d.Lic, pack: d.Pack, cache: d.Cache, safety: d.Safety, obj: d.Obj, sandbox: d.Sandbox, caps: d.Caps}
 }
 
 func (a *API) Middleware() gin.HandlerFunc { return a.middleware() }
@@ -133,6 +136,12 @@ func (a *API) authenticate(c *gin.Context) (*identity.Principal, error) {
 		p, err := a.id.ParseToken(tok)
 		if err != nil {
 			return nil, err
+		}
+		var ok bool
+		if qerr := a.st.Pool.QueryRow(c.Request.Context(), `SELECT EXISTS (
+			SELECT 1 FROM memberships m JOIN tenants t ON t.id=m.tenant_id JOIN users u ON u.id=m.user_id
+			WHERE m.user_id=$1 AND m.tenant_id=$2 AND m.status='active' AND t.status='active' AND u.status='active')`, p.UserID, p.TenantID).Scan(&ok); qerr != nil || !ok {
+			return nil, apperr.New(apperr.CodeUnauthenticated, "会话所属租户或账号已失效，请重新登录")
 		}
 		p.IP = c.ClientIP()
 		return p, nil
@@ -175,10 +184,12 @@ func statusFor(code string) int {
 	switch code {
 	case apperr.CodeUnauthenticated:
 		return 401
-	case apperr.CodeForbidden, apperr.CodeAuthzDenied, apperr.CodeLicenseLimit, apperr.CodePackSignature:
+	case apperr.CodeForbidden, apperr.CodeAuthzDenied, apperr.CodeLicenseLimit, apperr.CodePackSignature, apperr.CodeFeatureDisabled, apperr.CodeSandboxDisabled:
 		return 403
 	case apperr.CodeValidation, apperr.CodeSchema, apperr.CodePackRequires:
 		return 400
+	case apperr.CodeExecFailed:
+		return 422
 	case apperr.CodeNotFound:
 		return 404
 	case apperr.CodeConflict, apperr.CodeVersionConflict:
@@ -241,8 +252,14 @@ func (a *API) handleLogin(c *gin.Context) {
 	tenant, _ := a.id.GetTenant(c.Request.Context(), tenantID)
 	p := &identity.Principal{UserID: user.ID, TenantID: tenantID, Email: user.Email, DisplayName: user.DisplayName, TenantRole: role, IP: c.ClientIP()}
 	spaces, _ := a.id.ListSpaces(c.Request.Context(), p)
+	var caps any
+	if a.caps != nil {
+		if cv, cerr := a.caps.Resolve(c.Request.Context(), user.ID, tenantID); cerr == nil {
+			caps = cv
+		}
+	}
 	_ = a.aud.Log(c.Request.Context(), audit.LogInput{TenantID: tenantID, Actor: user.Email, Action: "auth.login", Resource: "user", ResourceID: user.ID.String(), IP: c.ClientIP()})
-	c.JSON(200, gin.H{"access_token": tok, "token_type": "Bearer", "expires_in": 86400, "user": user, "tenant": tenant, "role": role, "spaces": spaces})
+	c.JSON(200, gin.H{"access_token": tok, "token_type": "Bearer", "expires_in": 86400, "user": user, "tenant": tenant, "role": role, "spaces": spaces, "capabilities": caps})
 }
 
 func (a *API) handleMe(c *gin.Context) {
@@ -251,7 +268,13 @@ func (a *API) handleMe(c *gin.Context) {
 	tenant, _ := a.id.GetTenant(c.Request.Context(), p.TenantID)
 	spaces, _ := a.id.ListSpaces(c.Request.Context(), p)
 	scope, _ := a.auth.Scope(c.Request.Context(), p)
-	c.JSON(200, gin.H{"user": user, "tenant": tenant, "role": p.TenantRole, "spaces": spaces, "scope": scope})
+	var caps any
+	if a.caps != nil {
+		if cv, cerr := a.caps.Resolve(c.Request.Context(), p.UserID, p.TenantID); cerr == nil {
+			caps = cv
+		}
+	}
+	c.JSON(200, gin.H{"user": user, "tenant": tenant, "role": p.TenantRole, "spaces": spaces, "scope": scope, "capabilities": caps})
 }
 
 func (a *API) handleRefresh(c *gin.Context) {

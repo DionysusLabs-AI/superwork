@@ -28,6 +28,9 @@ export default function AppEditor() {
   const agentsQ = useQuery({ queryKey: ['callables', 'agent'], queryFn: () => api('/callables?kind=agent') })
   const skillsQ = useQuery({ queryKey: ['callables', 'skill'], queryFn: () => api('/callables?kind=skill') })
   const memQ = useQuery({ queryKey: ['memory'], queryFn: () => api('/memory-stores') })
+  const meQ = useQuery({ queryKey: ['me'], queryFn: () => api('/auth/me') })
+  const caps = meQ.data?.capabilities || {}
+  const pro = !!(caps.pro_mode_allowed && caps.pro_mode)
   const app = appQ.data
   const [form, setForm] = useState(null)
   const [savedAt, setSavedAt] = useState('')
@@ -118,6 +121,12 @@ export default function AppEditor() {
     } catch (e) { toast(e.message, 'error') } finally { setOptBusy(false) }
   }
 
+  const toggleCodeInterpreter = () => {
+    const next = !cfg.code_interpreter
+    if (next && !caps.code) { toast('代码执行未开启：请联系管理员在「运维管理」开启代码执行并部署代码沙箱', 'error'); return }
+    if (next && !caps.sandbox_configured) { toast('代码沙箱未部署（需要 compose 启用 code profile 并配置 SANDBOX_URL）', 'error'); return }
+    setCfg({ code_interpreter: next })
+  }
   const refsForKind = form.kind === 'workflow' ? listOf(wfsQ.data) : listOf(agentsQ.data)
   const boundWorkflows = (cfg.workflows || [])
   const counts = {
@@ -137,6 +146,7 @@ export default function AppEditor() {
             <Badge tone="info">{KIND_META[form.kind]?.label || form.kind}</Badge>
             <StatusBadge status={app.status} />
             {app.has_pending_diff ? <Badge tone="warn">待发布</Badge> : <Badge tone="ok">与已发布一致</Badge>}
+            {cfg.code_interpreter && <Badge tone="info">代码解释器</Badge>}
           </div>
           <div className="small muted" style={{ marginTop: 4 }}>
             key <span className="mono">{app.key}</span> · 已发布 v{app.published_version} · 自动保存 {savedAt || fmtTime(app.autosaved_at)} {dirty && <span style={{ color: 'var(--warning)' }}>· 有未保存修改</span>}
@@ -182,6 +192,32 @@ export default function AppEditor() {
               </div>
               <div className="small muted" style={{ marginTop: 8 }}>{KIND_META[form.kind]?.desc}</div>
             </div>
+
+            {(form.kind === 'agent' || form.kind === 'multi_agent' || form.kind === 'claw') && (
+              <div className="editor-section">
+                <div className="es-head">
+                  <div className="es-title">专业能力<span className="adv-tag">需专业模式</span></div>
+                </div>
+                {pro ? (
+                  <div className="adv-panel-box" style={{ marginTop: 0 }}>
+                    <div className="code-toggle-row">
+                      <div>
+                        <div className="fw600">代码解释器（Python 隔离沙箱）</div>
+                        <div className="small muted" style={{ marginTop: 3 }}>
+                          Agent 可调用内置 <span className="mono">python</span> 工具执行计算与数据处理（无外网、512MB 内存、单次 ≤30s），产物文件可在运行详情下载；写文件/执行属于写操作，走审批。发布时强制审批。
+                        </div>
+                      </div>
+                      <button type="button" className={`pro-toggle ${cfg.code_interpreter ? 'on' : ''}`} onClick={toggleCodeInterpreter}>
+                        <span>{cfg.code_interpreter ? '已开启' : '未开启'}</span><span className="switch"><i /></span>
+                      </button>
+                    </div>
+                    {!caps.code && <Alert kind="warn">当前租户未开启代码执行，或沙箱服务未部署；开启后此开关才能生效。</Alert>}
+                  </div>
+                ) : (
+                  <div className="adv-lock">开启顶栏「专业模式」后可配置代码解释器等高级能力；不确定时可先使用标准问答或 Agent。</div>
+                )}
+              </div>
+            )}
 
             <div className="editor-section">
               <div className="es-head">
@@ -237,7 +273,10 @@ export default function AppEditor() {
                 </div>
               </div>
 
-              <div className="grid grid-2" style={{ gap: 16, marginTop: 16 }}>
+              <details className="tech-details" open={pro} style={{ marginTop: 16 }}>
+                <summary>高级资源：技能 Skills / 子 Agent{form.kind === 'claw' ? ' / 工作区内置工具' : ''}（专业模式）</summary>
+                <div className="stack" style={{ marginTop: 10, gap: 14 }}>
+              <div className="grid grid-2" style={{ gap: 16 }}>
                 <div>
                   <div className="section-title">技能 Skills <span className="small muted" style={{ fontWeight: 400 }}>已选 {counts.skills} · 上限 80</span></div>
                   <div style={{ border: '1px solid var(--border-light)', borderRadius: 3, padding: 10, maxHeight: 140, overflowY: 'auto' }} className="check-list">
@@ -271,6 +310,8 @@ export default function AppEditor() {
                   <div className="small muted" style={{ marginTop: 6 }}>实际生效的内置工具由绑定的 Agent 的 builtin_tools 声明；此处为应用层展示与配置草稿。沙箱工作区按租户/应用隔离，路径不可逃逸。</div>
                 </div>
               )}
+                </div>
+              </details>
             </div>
 
             <div className="editor-section">

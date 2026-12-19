@@ -44,7 +44,14 @@ await shot('01-login')
 await page.getByRole('button', { name: '登录' }).click()
 await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 }).catch(() => {})
 await page.waitForLoadState('networkidle').catch(() => {})
-await shot('02-dashboard', true)
+await shot('02-workbench', true)
+
+// 开启专业模式（顶栏开关），截图专业模式工作台与代码沙箱等入口
+const proToggle = page.locator('header .pro-toggle').first()
+if (await proToggle.count()) {
+  await proToggle.click(); await page.waitForTimeout(700)
+  await shot('02b-workbench-pro')
+}
 
 const token = await page.evaluate(() => localStorage.getItem('sw_token'))
 const appsRes = await api('/apps', token)
@@ -59,6 +66,14 @@ const agentsRes = await api('/callables?kind=agent', token)
 const hasAgents = (agentsRes.items || []).length > 0
 
 await goto('/apps'); await shot('03-apps', true)
+// 新建应用弹窗：默认三种常用模式 + 折叠的高级模式
+const newAppBtn = page.getByRole('button', { name: /新建应用/ }).first()
+if (await newAppBtn.count()) {
+  await newAppBtn.click(); await page.waitForTimeout(500); await shot('03a-apps-create-modal')
+  const advToggle = page.locator('.adv-panel-toggle').first()
+  if (await advToggle.count()) { await advToggle.click(); await page.waitForTimeout(400); await shot('03b-apps-create-advanced') }
+  await page.keyboard.press('Escape')
+}
 if (stdApp) {
   await goto('/apps/' + stdApp.id); await shot('04-app-editor', true)
   // scroll content to bottom of settings
@@ -75,6 +90,13 @@ await goto('/tools'); await shot('12-tools')
 await goto('/models'); await shot('13-models')
 await goto('/runs'); await shot('14-runs', true)
 if (runId) { await goto('/runs/' + runId); await shot('15-run-detail', true) }
+// 带产物的运行详情（优先）
+let artifactRun = null
+for (const r of (await api('/runs?limit=30', token)).items || []) {
+  const arts = await api(`/runs/${r.id}/artifacts`, token).catch(() => null)
+  if (arts && (arts.items || []).length > 0) { artifactRun = r; break }
+}
+if (artifactRun) { await goto('/runs/' + artifactRun.id); await shot('15b-run-detail-artifacts', true) }
 await goto('/approvals'); await shot('16-approvals')
 if (wfId) { await goto('/workflows/' + wfId); await shot('17-workflow-canvas', true) }
 await goto('/eval'); await shot('18-eval')
@@ -83,6 +105,7 @@ await goto('/billing'); await shot('20-billing')
 await goto('/permissions'); await shot('21-permissions', true)
 await goto('/safety'); await shot('22-safety')
 await goto('/ops'); await shot('23-ops', true)
+await goto('/code'); await shot('23b-code-sandbox', true)
 await goto('/audit'); await shot('24-audit', true)
 await goto('/drive'); await shot('25-drive')
 await goto('/portal'); await shot('26-portal')
@@ -95,7 +118,7 @@ await page.getByRole('button', { name: '关闭' }).first().click().catch(() => {
 
 // Layout overflow check on key pages
 const overflow = {}
-for (const p of ['/', '/apps', '/billing', '/agents', '/ops']) {
+for (const p of ['/', '/apps', '/billing', '/agents', '/ops', '/code']) {
   await goto(p)
   overflow[p] = await page.evaluate(() => {
     const bad = []

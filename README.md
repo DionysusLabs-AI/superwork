@@ -2,7 +2,7 @@
 
 > 可离线交付、开源的企业级 Agent 平台 —— 内核只认契约，能力、流程与行业都做成可安装的包。
 
-**状态**：P0 + P1 内核闭环 + 关键 P2 扩展已实现，WSL 单机 Docker compose 上端到端验收 127 项全过（`e2e/run_e2e.sh`）；控制台按腾讯云 ADP / TDesign 风格重构并通过 Chrome 无头 28 页截图走查（`web/scripts/ui_shots.mjs`）
+**状态**：P0 + P1 内核闭环 + P2 扩展 + 渐进式能力分层与隔离代码沙箱（ADR-012）已实现；WSL 单机 Docker compose 上端到端验收通过（`e2e/run_e2e.sh`，含 `e2e/e2e_code.sh`）；控制台按腾讯云 ADP / TDesign 风格重构并通过 Chrome 无头截图走查（`web/scripts/ui_shots.mjs`）
 **开源许可证**：Apache-2.0（企业版功能放 `ee/`，另行授权，不混入核心）
 **仓库定位**：与旧 `Documents/sorastack` 完全隔离，零代码复用
 **部署基线**：单机离线，`docker compose up`，默认不依赖任何外部网络
@@ -17,6 +17,7 @@ Browser ──▶ superwork (Go 单体, :8080 API + 内嵌 Web + SSE ; :9090 /he
               ├── PostgreSQL 16 + pgvector (pgvector/pgvector:pg16)
               ├── Valkey 8                             缓存/限流预留（BSD-3，替代 Redis）
               └── SeaweedFS                             S3 兼容对象存储（Apache-2.0）
+可选: --profile code 启动 code-sandboxd（隔离代码沙箱：仅内网、无外网、只读根文件系统、资源限额）
 可选: --profile model 启动 vLLM（不打包权重）；模型统一走 OpenAI 兼容协议或内置 mock（仅离线测试）
 ```
 
@@ -51,9 +52,12 @@ Browser ──▶ superwork (Go 单体, :8080 API + 内嵌 Web + SSE ; :9090 /he
 | 触发器 / 配额 / 限频 | Webhook 公开触发（可选令牌）、Schedule sweeper（≤每 10s）、租户月度 `max_runs/max_tokens` 强制、Valkey 固定窗口 RPM（模型+工具）、`superwork_valkey_up` 指标 |
 | 治理增强 | 审批批量批准/驳回、超时升级（`escalated_at` + 告警 + 审计）、审计 30 天报表与 CSV/JSON 导出、角色权限矩阵、通知中心、API Key 管理、新手任务 |
 | 资源与运营 | 云盘（S3，上传/下载/删除）、Agent 管理页（多 Agent/Claw/记忆库/输出 Schema）、提示词一键优化（智能协作）、Pack 目录一键安装、离线 bundle 脚本（SBOM/manifest/checksums） |
-| 控制台（ADP 风格） | TDesign 风格控件（#0052D9 主色 / 3px 控件圆角 / 白顶栏白侧栏 / 灰底卡片）、顶部空间切换·通知中心·API 接入·新手任务、应用编辑器五页 + 右栏对话预览、工作流网格画布 |
+| 能力分层（ADR-012） | `capabilities` 下发（专业模式/代码/Claw/多 Agent/沙箱可用）、顶栏专业模式开关、用户偏好 `PATCH /auth/preferences`、租户开关 `GET/PUT /admin/features`；新建应用常用 3 模式 + 折叠高级模式、编辑器高级资源折叠、画布常用/全部节点折叠、运行详情摘要 + 技术详情折叠 |
+| 代码执行沙箱（ADR-012） | `code-sandboxd` sidecar（仅内网 `internal` 网络、无外网、只读根文件系统、非 root、cap_drop ALL、512MB/1CPU/64 pids）；Workflow `code` 节点 Python 代码（JSON stdout 合并、`out/` 产物）、Agent 代码解释器 `builtin://python`（审批挂起）、`code.execute` 审计、`code_seconds` 用量、产物 S3 存储与下载、含代码应用发布强制审批 |
+| 智能工作台 | 首屏对话式生成应用草稿（`POST /workbench/quick-start`，场景：制度问答/合同审查/招投标复核/跨系统 Agent/空白，支持自动识别意图）、场景卡片、待办/最近运行/用量/首次使用；品牌文案仅保留 SuperWork |
+| 控制台（ADP 风格） | TDesign 风格控件（#0052D9 主色 / 3px 控件圆角 / 白顶栏白侧栏 / 灰底卡片）、统一自定义下拉箭头与表单按钮间距、顶部空间切换·通知中心·API 接入·新手任务、应用编辑器五页 + 右栏对话预览、工作流网格画布 |
 
-**明确未实现 / 后续**：gVisor 级隔离代码沙箱（code 节点仅受限算术求值且默认关闭）、知识图谱增强检索、OIDC/LDAP/SCIM、多副本 HA、Docling/PaddleOCR 默认内置（镜像预留可选安装说明）。
+**明确未实现 / 后续**：gVisor/Firecracker 级沙箱运行时（当前 code-sandboxd 为共享内核 + 无外网加固，可直接替换镜像运行时）、知识图谱增强检索、OIDC/LDAP/SCIM、多副本 HA、Docling/PaddleOCR 默认内置（镜像预留可选安装说明）。
 
 ## 快速开始（单机部署）
 

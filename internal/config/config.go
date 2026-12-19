@@ -42,6 +42,8 @@ type Config struct {
 	PacksDir              string
 	EnableBash            bool
 	ApprovalEscalateAfter time.Duration
+	SandboxURL            string
+	SandboxToken          string
 }
 
 func env(key, def string) string {
@@ -104,6 +106,8 @@ func Load() (*Config, error) {
 		PacksDir:              env("SUPERWORK_PACKS_DIR", "./packs"),
 		EnableBash:            envBool("SUPERWORK_ENABLE_BASH", true),
 		ApprovalEscalateAfter: time.Duration(envInt("SUPERWORK_APPROVAL_ESCALATE_MIN", 30)) * time.Minute,
+		SandboxURL:            strings.TrimRight(env("SANDBOX_URL", ""), "/"),
+		SandboxToken:          env("SANDBOX_TOKEN", "superwork-sandbox-token"),
 	}
 	if raw := strings.TrimSpace(os.Getenv("HTTP_ALLOWLIST")); raw != "" {
 		for _, h := range strings.Split(raw, ",") {

@@ -6,54 +6,19 @@ import { api, fmtTime, listOf, setActiveSpaceId, getActiveSpaceId } from './api'
 import Icon from './icons'
 import { Alert, Badge, Modal, ToastHost, toast } from './ui'
 
-const NAV = [
-  { group: '', items: [
-    { to: '/', label: '总览', icon: 'home', end: true },
-  ]},
-  { group: '开发与部署', items: [
-    { to: '/apps', label: '应用开发', icon: 'apps' },
-    { to: '/agents', label: 'Agent 管理', icon: 'agents' },
-    { to: '/templates', label: '应用模板', icon: 'template' },
-    { to: '/eval', label: '应用评测', icon: 'eval' },
-    { to: '/runs', label: '运行台', icon: 'runs' },
-    { to: '/approvals', label: '审批中心', icon: 'approvals', badgeKey: 'approvals' },
-  ]},
-  { group: '资源中心', items: [
-    { to: '/knowledge', label: '知识库', icon: 'knowledge' },
-    { to: '/skills', label: 'Skills', icon: 'skills' },
-    { to: '/tools', label: '连接器与工具', icon: 'tools' },
-    { to: '/models', label: '模型', icon: 'models' },
-    { to: '/memory', label: '记忆库', icon: 'memory' },
-    { to: '/drive', label: '云盘', icon: 'drive' },
-    { to: '/credentials', label: '授权凭证', icon: 'credentials' },
-    { to: '/prompts', label: '提示词', icon: 'prompts' },
-  ]},
-  { group: '空间管理', items: [
-    { to: '/usage', label: '数据报表', icon: 'usage' },
-    { to: '/billing', label: '计费资源', icon: 'billing' },
-    { to: '/permissions', label: '权限管理', icon: 'permissions' },
-    { to: '/safety', label: '内容安全', icon: 'safety' },
-    { to: '/ops', label: '运维管理', icon: 'ops' },
-    { to: '/audit', label: '操作日志', icon: 'audit' },
-  ]},
-  { group: '使用入口', items: [
-    { to: '/portal', label: 'AgentPortal', icon: 'portal' },
-  ]},
-]
-
 const TITLES = {
-  '/': '总览', '/apps': '应用开发', '/agents': 'Agent 管理', '/templates': '应用模板', '/eval': '应用评测', '/runs': '运行台',
+  '/': '工作台', '/apps': '应用开发', '/agents': 'Agent 管理', '/templates': '应用模板', '/eval': '应用评测', '/runs': '运行台',
   '/approvals': '审批中心', '/knowledge': '知识库', '/skills': 'Skills', '/tools': '连接器与工具',
   '/models': '模型', '/memory': '记忆库', '/drive': '云盘', '/credentials': '授权凭证', '/prompts': '提示词',
   '/usage': '数据报表', '/billing': '计费资源', '/permissions': '权限管理', '/safety': '内容安全',
-  '/ops': '运维管理', '/audit': '操作日志', '/portal': 'AgentPortal',
+  '/ops': '运维管理', '/audit': '操作日志', '/portal': 'AgentPortal', '/code': '代码沙箱',
 }
 
 function pageTitle(path) {
-  if (path.startsWith('/apps/')) return '应用开发 / 应用编辑器'
-  if (path.startsWith('/workflows/')) return '应用开发 / 工作流编排'
-  if (path.startsWith('/runs/')) return '运行台 / 运行详情'
-  return TITLES[path] || 'SuperWork'
+  if (path.startsWith('/apps/')) return '应用编辑器'
+  if (path.startsWith('/workflows/')) return '工作流编排'
+  if (path.startsWith('/runs/')) return '运行详情'
+  return TITLES[path] || '工作台'
 }
 
 function useClickOutside(onOutside) {
@@ -71,11 +36,19 @@ export default function Layout() {
   const loc = useLocation()
   const nav = useNavigate()
   const qc = useQueryClient()
-  const [pop, setPop] = useState('') // '' | space | notif | user | api | onboard
+  const [pop, setPop] = useState('')
   const [selectedSpace, setSelectedSpace] = useState(getActiveSpaceId() || '')
   const [apiKeyRaw, setApiKeyRaw] = useState('')
   const [keyName, setKeyName] = useState('')
   const [creating, setCreating] = useState(false)
+  const [resOpen, setResOpen] = useState(false)
+
+  const meQ = useQuery({ queryKey: ['me'], queryFn: () => api('/auth/me') })
+  const caps = meQ.data?.capabilities
+  const proMode = !!caps?.pro_mode
+  const pro = !!caps?.pro_mode_allowed && proMode
+  const admin = !!caps?.admin
+  const builder = !!caps?.builder
 
   const spacesQ = useQuery({ queryKey: ['spaces'], queryFn: () => api('/spaces') })
   const notifQ = useQuery({ queryKey: ['notifications'], queryFn: () => api('/notifications'), refetchInterval: 20000 })
@@ -98,17 +71,73 @@ export default function Layout() {
   const userRef = useClickOutside(() => setPop((p) => (p === 'user' ? '' : p)))
 
   useEffect(() => {
-    document.title = `${pageTitle(loc.pathname)} · SuperWork 智能体开发平台`
+    document.title = `${pageTitle(loc.pathname)} · SuperWork`
   }, [loc.pathname])
 
+  const togglePro = async () => {
+    const next = !proMode
+    try {
+      await api('/auth/preferences', { method: 'PATCH', body: { pro_mode: next } })
+      qc.setQueryData(['me'], (old) => old ? { ...old, capabilities: { ...(old.capabilities || {}), pro_mode: next } } : old)
+      if (next) { setResOpen(false); toast('已开启专业模式') } else { toast('已关闭专业模式'); setResOpen(false) }
+    } catch (e) { toast(e.message, 'error') }
+  }
+
+  const groups = useMemo(() => {
+    const out = []
+    if (!builder) {
+      out.push({ group: '', items: [{ to: '/portal', label: 'AgentPortal', icon: 'portal' }] })
+      out.push({ group: '协作', items: [{ to: '/approvals', label: '审批中心', icon: 'approvals', badgeKey: 'approvals' }] })
+      return out
+    }
+    out.push({ group: '', items: [{ to: '/', label: '工作台', icon: 'home', end: true }] })
+    const dev = [
+      { to: '/apps', label: '应用开发', icon: 'apps' },
+      { to: '/templates', label: '应用模板', icon: 'template' },
+      { to: '/knowledge', label: '知识库', icon: 'knowledge' },
+      { to: '/runs', label: '运行台', icon: 'runs' },
+      { to: '/approvals', label: '审批中心', icon: 'approvals', badgeKey: 'approvals' },
+    ]
+    if (pro) {
+      dev.push({ to: '/agents', label: 'Agent 管理', icon: 'agents' })
+      dev.push({ to: '/eval', label: '应用评测', icon: 'eval' })
+      if (!admin) dev.push({ to: '/usage', label: '数据报表', icon: 'usage' })
+      if (caps?.code || caps?.admin) dev.push({ to: '/code', label: '代码沙箱', icon: 'server' })
+    }
+    out.push({ group: '开发与部署', items: dev })
+
+    const res = [
+      { to: '/models', label: '模型', icon: 'models' },
+      { to: '/tools', label: '连接器与工具', icon: 'tools' },
+      { to: '/credentials', label: '授权凭证', icon: 'credentials' },
+    ]
+    if (pro) {
+      res.push({ to: '/skills', label: 'Skills', icon: 'skills' })
+      res.push({ to: '/memory', label: '记忆库', icon: 'memory' })
+      res.push({ to: '/drive', label: '云盘', icon: 'drive' })
+      res.push({ to: '/prompts', label: '提示词', icon: 'prompts' })
+    }
+    out.push({ group: '资源配置', foldable: true, items: res })
+
+    if (admin) {
+      out.push({ group: '空间管理', items: [
+        { to: '/permissions', label: '权限管理', icon: 'permissions' },
+        { to: '/usage', label: '数据报表', icon: 'usage' },
+        { to: '/billing', label: '计费资源', icon: 'billing' },
+        { to: '/safety', label: '内容安全', icon: 'safety' },
+        { to: '/ops', label: '运维管理', icon: 'ops' },
+        { to: '/audit', label: '操作日志', icon: 'audit' },
+      ] })
+    }
+    out.push({ group: '使用入口', items: [{ to: '/portal', label: 'AgentPortal', icon: 'portal' }] })
+    return out
+  }, [builder, pro, admin, caps])
+
   const chooseSpace = (id) => {
-    setSelectedSpace(id)
-    setActiveSpaceId(id)
-    setPop('')
+    setSelectedSpace(id); setActiveSpaceId(id); setPop('')
     toast(`已切换工作空间：${spaces.find((s) => s.id === id)?.name || ''}`)
     qc.invalidateQueries()
   }
-
   const createKey = async () => {
     if (!keyName.trim()) { toast('请输入密钥名称', 'error'); return }
     setCreating(true)
@@ -133,9 +162,9 @@ export default function Layout() {
     const hasApp = listOf(appsQ.data).some((a) => a.status === 'published')
     const hasRun = listOf(runsQ.data).length > 0
     return [
-      { done: hasModel, title: '配置模型服务', desc: '添加 OpenAI 兼容模型或内网 vLLM；离线测试可使用 mock 模型', to: '/models' },
+      { done: hasModel, title: '配置模型服务', desc: '添加 OpenAI 兼容模型或内网 vLLM；离线测试可用 mock 模型', to: '/models' },
       { done: hasDs, title: '创建知识库并上传文档', desc: '上传 PDF / DOCX / XLSX / Markdown，自动解析、分块与索引', to: '/knowledge' },
-      { done: hasApp, title: '创建应用并完成发布审批', desc: '选择标准 / 工作流 / Agent / 多 Agent / Claw 模式，校验通过后发布', to: '/apps' },
+      { done: hasApp, title: '在工作台生成应用并发布', desc: '选择场景模板或输入描述，自动创建草稿，校验后发布', to: '/' },
       { done: hasRun, title: '在 AgentPortal 对话或试运行', desc: '门户与 API 共用授权、审批、审计与配额管线', to: '/portal' },
     ]
   }, [providersQ.data, datasetsQ.data, appsQ.data, runsQ.data])
@@ -146,12 +175,9 @@ export default function Layout() {
       <div className="app-shell">
         <header className="top-header">
           <div className="header-left">
-            <div className="header-brand" onClick={() => nav('/')} title="SuperWork 智能体开发平台">
+            <div className="header-brand" onClick={() => nav('/')} title="SuperWork">
               <div className="logo-mark"><Icon name="sparkles" size={17} /></div>
-              <div>
-                <span className="brand-text">SuperWork 智能体开发平台</span>
-                <span className="brand-sub">离线私有化 · 企业级 Agent</span>
-              </div>
+              <span className="brand-text">SuperWork</span>
             </div>
             <div style={{ position: 'relative' }} ref={spaceRef}>
               <div className="space-switch" onClick={() => setPop(pop === 'space' ? '' : 'space')}>
@@ -174,10 +200,14 @@ export default function Layout() {
                 </div>
               )}
             </div>
-            <span className="header-tag" style={{ marginLeft: 8 }}>私有化离线</span>
           </div>
 
           <div className="header-right">
+            {caps?.pro_mode_allowed && (
+              <button className={`pro-toggle ${proMode ? 'on' : ''}`} onClick={togglePro} title="显示专业能力：Agent 管理 / 评测 / 代码沙箱 / 高级资源">
+                <Icon name="sparkles" size={14} /><span>专业模式</span><span className="switch"><i /></span>
+              </button>
+            )}
             <div ref={notifRef} style={{ position: 'relative' }}>
               <button className="icon-btn" onClick={() => setPop(pop === 'notif' ? '' : 'notif')} title="通知中心">
                 <Icon name="bell" size={17} />
@@ -226,21 +256,34 @@ export default function Layout() {
 
         <div className="app-body">
           <aside className="sidebar">
-            {NAV.map((g) => (
+            {groups.map((g) => (
               <div key={g.group || 'top'} className="nav-group">
-                {g.group && <div className="nav-group-title">{g.group}</div>}
-                {g.items.map((it) => (
-                  <NavLink key={it.to} to={it.to} end={it.end} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                    <Icon name={it.icon} size={17} />
-                    <span className="label">{it.label}</span>
-                    {it.badgeKey === 'approvals' && pendingCount > 0 && <span className="nav-count">{pendingCount}</span>}
-                  </NavLink>
-                ))}
+                {g.foldable ? (
+                  <>
+                    <button className="nav-fold" onClick={() => setResOpen((v) => !v)}>
+                      <span>{g.group}</span><Icon name={resOpen ? 'chevron' : 'chevronRight'} size={12} />
+                    </button>
+                    {resOpen && g.items.map((it) => (
+                      <NavLink key={it.to} to={it.to} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <Icon name={it.icon} size={17} /><span className="label">{it.label}</span>
+                      </NavLink>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    {g.group && <div className="nav-group-title">{g.group}</div>}
+                    {g.items.map((it) => (
+                      <NavLink key={it.to + it.label} to={it.to} end={it.end} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <Icon name={it.icon} size={17} />
+                        <span className="label">{it.label}</span>
+                        {it.badgeKey === 'approvals' && pendingCount > 0 && <span className="nav-count">{pendingCount}</span>}
+                      </NavLink>
+                    ))}
+                  </>
+                )}
               </div>
             ))}
-            <div style={{ padding: '14px 12px 4px', fontSize: 11, color: 'var(--ink-3)', lineHeight: '18px' }}>
-              SuperWork v1.0.0<br />Apache-2.0 · 离线可交付
-            </div>
+            <div style={{ padding: '14px 12px 4px', fontSize: 11, color: 'var(--ink-3)' }}>v1.0.0</div>
           </aside>
 
           <div className="main">
@@ -253,25 +296,21 @@ export default function Layout() {
 
       {pop === 'api' && (
         <Modal title="API 接入" onClose={() => setPop('')} wide>
-          <Alert kind="info">所有接口统一前缀 <code>/api/v1</code>；支持 Bearer JWT 或 <code>X-API-Key</code> 认证。API、控制台与 AgentPortal 共用同一套授权、审批、审计与配额管线。</Alert>
+          <Alert kind="info">所有接口统一前缀 <code>/api/v1</code>；支持 Bearer JWT 或 <code>X-API-Key</code> 认证。</Alert>
           <div className="section-title" style={{ marginTop: 16 }}>调用示例</div>
           <pre className="code">{`# 1. 登录获取 JWT
 curl -s -X POST ${window.location.origin}/api/v1/auth/login \\
   -H 'Content-Type: application/json' \\
   -d '{"email":"admin@superwork.local","password":"<password>"}'
 
-# 2. 创建运行（绑定已发布的 workflow / agent）
+# 2. 创建运行
 curl -s -X POST ${window.location.origin}/api/v1/runs \\
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \\
   -d '{"callable_ref":"workflow://demo.order","input":{"input":"查询订单 SO-1001"}}'
 
 # 3. 查询运行状态 / SSE 订阅事件
 curl -s ${window.location.origin}/api/v1/runs/<run_id> -H "Authorization: Bearer $TOKEN"
-curl -N ${window.location.origin}/api/v1/runs/<run_id>/events -H "Authorization: Bearer $TOKEN"
-
-# 4. Webhook 触发已发布应用
-curl -s -X POST ${window.location.origin}/api/v1/hooks/<app_key>/<trigger_id> \\
-  -H 'X-Trigger-Token: <token>' -H 'Content-Type: application/json' -d '{"input":"hello"}'`}</pre>
+curl -N ${window.location.origin}/api/v1/runs/<run_id>/events -H "Authorization: Bearer $TOKEN"`}</pre>
           <div className="section-title" style={{ marginTop: 16 }}>API Key 管理</div>
           <div className="row" style={{ marginBottom: 10 }}>
             <input className="input" style={{ maxWidth: 280 }} placeholder="密钥名称，如 生产集成" value={keyName} onChange={(e) => setKeyName(e.target.value)} />
@@ -293,8 +332,8 @@ curl -s -X POST ${window.location.origin}/api/v1/hooks/<app_key>/<trigger_id> \\
                 {listOf(keysQ.data).map((k) => (
                   <tr key={k.id}>
                     <td><b>{k.name}</b></td><td>{k.user_email}</td><td className="mono small">{(k.scopes || []).join(', ')}</td>
-                    <td className="small muted">{k.last_used_at ? fmtTime(k.last_used_at) : '未使用'}</td>
-                    <td className="small muted">{fmtTime(k.created_at)}</td>
+                    <td className="small muted nowrap">{k.last_used_at ? fmtTime(k.last_used_at) : '未使用'}</td>
+                    <td className="small muted nowrap">{fmtTime(k.created_at)}</td>
                     <td><button className="btn btn-sm btn-danger" onClick={() => revokeKey(k.id)}>撤销</button></td>
                   </tr>
                 ))}
@@ -307,7 +346,7 @@ curl -s -X POST ${window.location.origin}/api/v1/hooks/<app_key>/<trigger_id> \\
 
       {pop === 'onboard' && (
         <Modal title="新手任务" onClose={() => setPop('')} wide>
-          <div className="small muted" style={{ marginBottom: 12 }}>按步骤完成首次上手，所有步骤均可离线完成（无外网依赖）。</div>
+          <div className="small muted" style={{ marginBottom: 12 }}>按步骤完成首次上手，全部离线完成。</div>
           <div className="guide-steps">
             {steps.map((s, i) => (
               <div key={s.title} className={`guide-step ${s.done ? 'done' : ''}`}>
@@ -321,13 +360,6 @@ curl -s -X POST ${window.location.origin}/api/v1/hooks/<app_key>/<trigger_id> \\
                 </div>
               </div>
             ))}
-            <div className="guide-step done">
-              <div className="gs-no">✓</div>
-              <div className="flex1">
-                <div className="row-between"><b>了解治理内建能力</b><button className="btn btn-sm" onClick={() => go('/audit')}>审计日志</button></div>
-                <div className="small muted" style={{ marginTop: 2 }}>写操作 100% 审批、授权检查、审计哈希链、用量配额与运行回放均已启用</div>
-              </div>
-            </div>
           </div>
         </Modal>
       )}

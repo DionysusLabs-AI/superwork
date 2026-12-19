@@ -549,8 +549,13 @@ func (a *API) handlePublishApp(c *gin.Context) {
 		a.fail(c, apperr.New(apperr.CodeValidation, "发布前校验未通过").WithDetails(map[string]any{"issues": issues}).WithHTTP(422))
 		return
 	}
-	if a.cfg.AppPublishApproval {
-		ap, aerr := a.appr.Create(c.Request.Context(), p.TenantID, "app_publish", "app", id.String(), fmt.Sprintf("发布应用 %s（版本 %d）", app.Name, app.PublishedVersion+1), map[string]any{"app_id": id.String(), "draft_hash": app.DraftHash}, &p.UserID, "always")
+	codeApproval := a.appNeedsCodeApproval(c.Request.Context(), p.TenantID, app)
+	if a.cfg.AppPublishApproval || codeApproval {
+		summary := fmt.Sprintf("发布应用 %s（版本 %d）", app.Name, app.PublishedVersion+1)
+		if codeApproval {
+			summary = fmt.Sprintf("发布含代码执行能力的应用 %s（版本 %d）", app.Name, app.PublishedVersion+1)
+		}
+		ap, aerr := a.appr.Create(c.Request.Context(), p.TenantID, "app_publish", "app", id.String(), summary, map[string]any{"app_id": id.String(), "draft_hash": app.DraftHash, "code_approval_required": codeApproval}, &p.UserID, "always")
 		if aerr != nil {
 			a.fail(c, aerr)
 			return

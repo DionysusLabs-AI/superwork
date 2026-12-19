@@ -97,15 +97,46 @@ services:
       SUPERWORK_WORKERS: "${SUPERWORK_WORKERS:-4}"
       SUPERWORK_DATA_DIR: "/data"
       SUPERWORK_PACKS_DIR: "/app/packs"
-      SUPERWORK_ENABLE_BASH: "${SUPERWORK_ENABLE_BASH:-true}"
+      SUPERWORK_ENABLE_BASH: "${SUPERWORK_ENABLE_BASH:-false}"
       SUPERWORK_APPROVAL_ESCALATE_MIN: "${SUPERWORK_APPROVAL_ESCALATE_MIN:-30}"
-    volumes:
-      - sandboxdata:/data/sandbox
+      SANDBOX_URL: "${SANDBOX_URL:-}"
+      SANDBOX_TOKEN: "${SANDBOX_TOKEN:-superwork-sandbox-token}"
     ports:
       - "8080:8080"
       - "127.0.0.1:9090:9090"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      default: {}
+      sandbox-net: {}
+    restart: unless-stopped
+
+  # 可选：隔离代码沙箱（docker compose --profile code up -d；同时 .env 设置 SANDBOX_URL）
+  # 仅接入 internal 专用网络（无外网出口）、只读根文件系统、非 root、cap_drop ALL、资源限额
+  code-sandboxd:
+    build:
+      context: ../..
+      dockerfile: sandboxd/Dockerfile
+    image: superwork/code-sandboxd:1.0.0
+    container_name: superwork-code-sandboxd
+    profiles: ["code"]
+    environment:
+      SANDBOX_TOKEN: "${SANDBOX_TOKEN:-superwork-sandbox-token}"
+      SANDBOX_MAX_TIMEOUT_MS: "${SANDBOX_MAX_TIMEOUT_MS:-30000}"
+    networks:
+      - sandbox-net
+    read_only: true
+    tmpfs:
+      - "/tmp:size=64m,mode=1777"
+    volumes:
+      - sandboxdata:/workspace
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
     restart: unless-stopped
 
   # 可选：客户自备 GPU 时使用（--profile model），默认不打包任何模型权重。
@@ -124,6 +155,11 @@ services:
               count: 1
               capabilities: [gpu]
     restart: unless-stopped
+
+networks:
+  default:
+  sandbox-net:
+    internal: true
 
 volumes:
   pgdata:

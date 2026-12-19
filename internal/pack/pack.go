@@ -155,13 +155,15 @@ func (s *Service) Install(ctx context.Context, tenantID uuid.UUID, manifestYAML 
 	if !hasExisting && upgrade {
 		return nil, apperr.New(apperr.CodeNotFound, "场景包尚未安装")
 	}
-	// import callables
+	// import callables into the tenant's default space so non-admin builders can invoke them
+	var spaceID uuid.UUID
+	_ = s.st.Pool.QueryRow(ctx, `SELECT id FROM spaces WHERE tenant_id=$1 ORDER BY created_at LIMIT 1`, tenantID).Scan(&spaceID)
 	var imported []string
 	for _, cd := range m.Callables {
 		if cd.Kind == "" || cd.Key == "" {
 			continue
 		}
-		c, _, cerr := s.reg.Create(ctx, tenantID, uuid.Nil, cd.Kind, cd.Key, cd.Title, cd.Description, cd.Spec, true)
+		c, _, cerr := s.reg.Create(ctx, tenantID, spaceID, cd.Kind, cd.Key, cd.Title, cd.Description, cd.Spec, true)
 		if cerr != nil {
 			return nil, fmt.Errorf("导入 %s %s 失败: %w", cd.Kind, cd.Key, cerr)
 		}
@@ -219,9 +221,11 @@ func (s *Service) Rollback(ctx context.Context, tenantID uuid.UUID, key string) 
 	prevFilesRaw, _ := json.Marshal(prev["files"])
 	var pm Manifest
 	_ = json.Unmarshal(prevManifestRaw, &pm)
+	var spaceID uuid.UUID
+	_ = s.st.Pool.QueryRow(ctx, `SELECT id FROM spaces WHERE tenant_id=$1 ORDER BY created_at LIMIT 1`, tenantID).Scan(&spaceID)
 	var imported []string
 	for _, cd := range pm.Callables {
-		if c, _, cerr := s.reg.Create(ctx, tenantID, uuid.Nil, cd.Kind, cd.Key, cd.Title, cd.Description, cd.Spec, true); cerr == nil {
+		if c, _, cerr := s.reg.Create(ctx, tenantID, spaceID, cd.Kind, cd.Key, cd.Title, cd.Description, cd.Spec, true); cerr == nil {
 			imported = append(imported, c.Ref)
 		}
 	}

@@ -168,6 +168,19 @@ export function Ops() {
   const catalog = useQuery({ queryKey: ['pack-catalog'], queryFn: () => api('/packs/catalog') })
   const lic = useQuery({ queryKey: ['license'], queryFn: () => api('/license/status') })
   const info = useQuery({ queryKey: ['sysinfo'], queryFn: () => api('/system/info') })
+  const featQ = useQuery({ queryKey: ['admin-features'], queryFn: () => api('/admin/features') })
+  const [featSaving, setFeatSaving] = useState('')
+  const feat = featQ.data?.features || {}
+  const sandboxReady = !!featQ.data?.sandbox_configured
+  const toggleFeature = async (key, val) => {
+    setFeatSaving(key); setErr(''); setMsg('')
+    try {
+      const r = await api('/admin/features', { method: 'PUT', body: { features: { [key]: val } } })
+      qc.setQueryData(['admin-features'], r)
+      qc.invalidateQueries({ queryKey: ['me'] })
+      setMsg(`${val ? '已开启' : '已关闭'}：${{ code_enabled: '代码执行', claw_enabled: '本地隔离工作区', multi_agent_enabled: '多 Agent 协同' }[key]}`)
+    } catch (e) { setErr(e.message) } finally { setFeatSaving('') }
+  }
   const [rule, setRule] = useState({ name: '', metric: 'error_rate', comparator: 'gt', threshold: 0.2, window_seconds: 300 })
   const [licStr, setLicStr] = useState('')
   const [msg, setMsg] = useState(''); const [err, setErr] = useState('')
@@ -205,6 +218,37 @@ export function Ops() {
         <div><h1>运维管理</h1><p>告警规则与历史、场景包安装/升级/回滚、离线许可证、系统自检。Prometheus 指标暴露于内网 :9090/metrics。</p></div>
       </div>
       {msg && <Alert kind="ok">{msg}</Alert>}{err && <Alert kind="error">{err}</Alert>}
+
+      <div className="card">
+        <div className="row-between" style={{ marginBottom: 10 }}>
+          <div>
+            <div className="card-title" style={{ margin: 0 }}>专业能力开关</div>
+            <div className="small muted" style={{ marginTop: 2 }}>控制租户是否允许使用高隔离/高成本能力；关闭后相关能力的创建、配置与运行全部被服务端拒绝，前端入口同步隐藏。</div>
+          </div>
+          {sandboxReady ? <Badge tone="ok">代码沙箱服务已连接</Badge> : <Badge tone="warn">代码沙箱未部署</Badge>}
+        </div>
+        {!sandboxReady && <Alert kind="warn">未检测到代码沙箱服务（SANDBOX_URL 为空）：即使开启「代码执行」，Python 代码节点与代码解释器也无法运行。请使用 compose 启用 code profile 并配置 SANDBOX_URL=http://code-sandboxd:8000。</Alert>}
+        {['code_enabled', 'claw_enabled', 'multi_agent_enabled'].map((key) => {
+          const meta = {
+            code_enabled: ['代码执行（Python 沙箱）', 'Workflow 代码节点与 Agent 代码解释器；独立无外网容器、只读根文件系统、512MB 内存、单次 ≤30s，产物可下载；相关应用发布强制审批。关闭后代码节点/代码解释器/本地工作区（Claw）均不可用。'],
+            claw_enabled: ['本地隔离工作区（Claw）', 'Agent 在隔离工作区内使用 Read/Write/Edit/Glob/Grep/Bash 内置工具；写操作与 Bash 走审批，离线禁用联网。'],
+            multi_agent_enabled: ['多 Agent 协同', '主控 Agent 可委派子 Agent（≤20）并行/串联完成子任务，带深度与预算限制。'],
+          }[key]
+          const on = !!feat[key]
+          return (
+            <div key={key} className="cap-switch-row">
+              <div style={{ minWidth: 0 }}>
+                <div className="fw600">{meta[0]} <span className="mono small muted">{key}</span></div>
+                <div className="small muted" style={{ marginTop: 2 }}>{meta[1]}</div>
+              </div>
+              <button type="button" className={`pro-toggle ${on ? 'on' : ''}`} disabled={featSaving === key || (key === 'code_enabled' && !sandboxReady && !on)} onClick={() => toggleFeature(key, !on)} title={key === 'code_enabled' && !sandboxReady ? '代码沙箱未部署，无法开启' : ''}>
+                <span>{featSaving === key ? '保存中...' : on ? '已开启' : '未开启'}</span><span className="switch"><i /></span>
+              </button>
+            </div>
+          )
+        })}
+        <div className="small muted" style={{ marginTop: 10 }}>代码能力仅对专业模式用户暴露入口；<Link to="/code">查看代码沙箱状态与审计 →</Link></div>
+      </div>
 
       <div className="card">
         <div className="row-between" style={{ marginBottom: 12 }}>

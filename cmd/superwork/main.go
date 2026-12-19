@@ -22,6 +22,7 @@ import (
 	"superwork/internal/authz"
 	"superwork/internal/cache"
 	"superwork/internal/callable"
+	"superwork/internal/capability"
 	"superwork/internal/config"
 	"superwork/internal/credential"
 	"superwork/internal/eval"
@@ -95,13 +96,20 @@ func main() {
 	defer cacheCli.Close()
 	safetySvc := safety.New(st)
 	sandboxSvc := sandbox.New(cfg.DataDir+"/sandbox", cfg.EnableBash)
+	if cfg.SandboxURL != "" {
+		sandboxSvc.ConfigureRemote(cfg.SandboxURL, cfg.SandboxToken)
+	} else {
+		// Default deployment: code sandbox is disabled until operator runs --profile code.
+		sandboxSvc.ConfigureRemote("", "")
+	}
+	capSvc := capability.New(st, cfg.SandboxURL != "")
 	mwSvc.SetCache(cacheCli)
 	mwSvc.SetSafety(safetySvc)
 
 	svc := &callable.Services{
 		St: st, Registry: regSvc, Authz: authzSvc, Approvals: apprSvc, Audit: audSvc, Quota: quotaSvc,
 		Model: mwSvc, Cred: credSvc, HTTPAllowlist: cfg.HTTPAllowlist, PublicURL: cfg.PublicURL, Breaker: callable.NewBreaker(),
-		Cache: cacheCli, Safety: safetySvc, Sandbox: sandboxSvc,
+		Cache: cacheCli, Safety: safetySvc, Sandbox: sandboxSvc, Obj: objs,
 	}
 	svc.Knowledge = knowledge.New(st, mwSvc, objs, cfg.DocEngineURL)
 	invoker := &callable.Invoker{Svc: svc}
@@ -116,6 +124,7 @@ func main() {
 	resSvc := resources.New(st, authzSvc)
 	runSvc := run.NewService(st, cfg, idSvc, authzSvc, regSvc, invoker, svc, apprSvc, audSvc)
 	runSvc.SetExecutors(wfSvc, agSvc)
+	runSvc.SetCapabilities(capSvc)
 	evalSvc := eval.New(st, regSvc, runSvc, mwSvc)
 	licSvc := license.New(st, cfg.RequireLicense)
 	packSvc := pack.New(st, regSvc)
@@ -123,7 +132,7 @@ func main() {
 	api := httpapi.New(httpapi.Deps{
 		Cfg: cfg, St: st, ID: idSvc, Auth: authzSvc, Reg: regSvc, Runs: runSvc, Appr: apprSvc, Aud: audSvc,
 		Quota: quotaSvc, Model: mwSvc, Cred: credSvc, Know: svc.Knowledge, TC: tcSvc, Apps: appsSvc, Res: resSvc, Eval: evalSvc, Lic: licSvc, Pack: packSvc,
-		Cache: cacheCli, Safety: safetySvc, Obj: objs, Sandbox: sandboxSvc,
+		Cache: cacheCli, Safety: safetySvc, Obj: objs, Sandbox: sandboxSvc, Caps: capSvc,
 	})
 
 	// 4) job worker (PG queue, FOR UPDATE SKIP LOCKED)
@@ -185,7 +194,7 @@ func main() {
 			log.Fatalf("internal server: %v", err)
 		}
 	}()
-	log.Printf("SuperWork %s listening on %s (internal %s), docengine=%s, zhparser=%v", httpapi.Version, cfg.Addr, cfg.InternalAddr, cfg.DocEngineURL, svc.Knowledge.ChineseFTS())
+	log.Printf("SuperWork %s listening on %s (internal %s), docengine=%s, zhparser=%v, sandbox=%v", httpapi.Version, cfg.Addr, cfg.InternalAddr, cfg.DocEngineURL, svc.Knowledge.ChineseFTS(), cfg.SandboxURL != "")
 
 	<-rootCtx.Done()
 	log.Printf("shutting down...")

@@ -331,8 +331,12 @@ HTML=$(curl -sS "$BASE/"); assert_contains "$HTML" "<div id=\"root\">" "Web 控�
 JS_PATH=$(echo "$HTML" | grep -oE '/assets/[^"]+\.js' | head -1)
 [ -n "$JS_PATH" ] && { curl -fsS "$BASE$JS_PATH" >/dev/null && ok "Web 静态资源可访问 $JS_PATH" || fail "Web JS 资源 404"; } || fail "未找到前端 JS 资源"
 
+# 扩展验收前置：开启 Claw / 多 Agent 能力开关（Claw 依赖代码执行；e2e_code.sh 会单独验证代码开关关闭/开启）
+call PUT /admin/features '{"features":{"code_enabled":true,"claw_enabled":true,"multi_agent_enabled":true}}' >/dev/null
 # 扩展验收（多 Agent / Claw / 内容安全 / 云盘 / 触发器 / 审计 / 配额 / 限频 / 超时升级）
 source "$ROOT_DIR/e2e/e2e_ext.sh"
+# 能力分层 / 专业开关 / 代码沙箱 / 工作台（需要 .env 配置 SANDBOX_URL 与 COMPOSE_PROFILES=code）
+source "$ROOT_DIR/e2e/e2e_code.sh"
 
 echo ""
 echo "================ E2E 结果: PASS=$PASS FAIL=$FAIL ================"

@@ -16,6 +16,7 @@ import (
 
 	"superwork/internal/apperr"
 	"superwork/internal/authz"
+	"superwork/internal/capability"
 	"superwork/internal/config"
 	"superwork/internal/identity"
 	"superwork/internal/registry"
@@ -115,6 +116,13 @@ func (s *Service) CreateApp(ctx context.Context, p *identity.Principal, in AppIn
 	case "standard", "workflow", "agent", "multi_agent", "claw":
 	default:
 		return nil, apperr.New(apperr.CodeValidation, "不支持的应用模式: "+kind)
+	}
+	feat, _ := capability.LoadFeatures(ctx, s.st, p.TenantID)
+	if kind == "multi_agent" && !feat.MultiAgentEnabled {
+		return nil, apperr.New(apperr.CodeFeatureDisabled, "多 Agent 协作已关闭（管理员可在运维管理开启）")
+	}
+	if kind == "claw" && (!feat.ClawEnabled || !feat.CodeEnabled) {
+		return nil, apperr.New(apperr.CodeFeatureDisabled, "Claw 工作区执行已关闭（需先开启代码执行；管理员可在运维管理开启）")
 	}
 	spaceID, err := s.spaceIDFor(ctx, p, in.SpaceID)
 	if err != nil {
@@ -283,6 +291,8 @@ func (s *Service) Validate(ctx context.Context, tenantID, id uuid.UUID) ([]Valid
 	}
 	cfg := map[string]any{}
 	_ = json.Unmarshal(a.Config, &cfg)
+	feat, _ := capability.LoadFeatures(ctx, s.st, tenantID)
+	sandboxOK := strings.TrimSpace(s.cfg.SandboxURL) != ""
 	issues := []ValidationIssue{}
 	add := func(field, code, msg string) {
 		issues = append(issues, ValidationIssue{Field: field, Code: code, Message: msg})
@@ -300,6 +310,45 @@ func (s *Service) Validate(ctx context.Context, tenantID, id uuid.UUID) ([]Valid
 		_ = s.st.Pool.QueryRow(ctx, `SELECT count(*) FROM model_providers WHERE tenant_id=$1 AND status='active' AND model_type='chat'`, tenantID).Scan(&n)
 		if n == 0 && a.Kind == "standard" {
 			add("model", apperr.CodeModelUnavailable, "未配置可用的 chat 模型")
+		}
+	}
+	if a.Kind == "multi_agent" && !feat.MultiAgentEnabled {
+		add("kind", apperr.CodeFeatureDisabled, "多 Agent 协作已关闭，请管理员在运维管理开启")
+	}
+	if a.Kind == "claw" {
+		if !feat.CodeEnabled {
+			add("kind", apperr.CodeFeatureDisabled, "本地工作区（Claw）依赖代码执行，请管理员先开启代码执行")
+		}
+		if !feat.ClawEnabled {
+			add("kind", apperr.CodeFeatureDisabled, "Claw 工作区执行已关闭，请管理员在运维管理开启")
+		}
+		if !sandboxOK {
+			add("sandbox", apperr.CodeSandboxDisabled, "代码沙箱未部署（需 compose --profile code 与 SANDBOX_URL）")
+		}
+	}
+	if ci, _ := cfg["code_interpreter"].(bool); ci {
+		if a.Kind != "agent" && a.Kind != "claw" && a.Kind != "multi_agent" {
+			add("code_interpreter", apperr.CodeValidation, "代码解释器仅支持 Agent / Claw 模式")
+		}
+		if !feat.CodeEnabled {
+			add("code_interpreter", apperr.CodeFeatureDisabled, "代码执行未开启，请管理员在运维管理开启")
+		}
+		if !sandboxOK {
+			add("code_interpreter", apperr.CodeSandboxDisabled, "代码沙箱未部署（需 compose --profile code 与 SANDBOX_URL）")
+		}
+	}
+	if a.CallableRef != "" {
+		if _, ver, rerr := s.reg.Resolve(ctx, tenantID, a.CallableRef); rerr == nil {
+			var sp map[string]any
+			_ = json.Unmarshal(ver.Spec, &sp)
+			if workflowHasPythonCode(sp) {
+				if !feat.CodeEnabled {
+					add("callable_ref", apperr.CodeFeatureDisabled, "绑定的工作流包含 Python 代码节点，但租户未开启代码执行")
+				}
+				if !sandboxOK {
+					add("callable_ref", apperr.CodeSandboxDisabled, "绑定的工作流包含 Python 代码节点，但代码沙箱未部署")
+				}
+			}
 		}
 	}
 	if p, _ := cfg["prompt"].(string); len([]rune(p)) > 100000 {
@@ -981,4 +1030,30 @@ func stringListFromAny(v any) []string {
 		out = append(out, arr...)
 	}
 	return out
+}
+
+
+// workflowHasPythonCode reports whether a workflow spec contains a Python code node.
+func workflowHasPythonCode(spec map[string]any) bool {
+	nodes, _ := spec["nodes"].([]any)
+	for _, raw := range nodes {
+		n, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, _ := n["type"].(string); t != "code" {
+			continue
+		}
+		cfg, _ := n["config"].(map[string]any)
+		if cfg == nil {
+			continue
+		}
+		if lang, _ := cfg["language"].(string); lang == "python" {
+			return true
+		}
+		if code, _ := cfg["code"].(string); strings.TrimSpace(code) != "" {
+			return true
+		}
+	}
+	return false
 }

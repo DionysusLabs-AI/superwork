@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,12 @@ type Service struct {
 	Root        string
 	EnableBash  bool
 	BashTimeout time.Duration
+
+	// Remote (code-sandboxd) configuration; when RemoteURL is set, every tool call is proxied.
+	RemoteURL string
+	Token     string
+	Disabled  bool
+	hc        *http.Client
 }
 
 func New(root string, enableBash bool) *Service {
@@ -76,6 +83,12 @@ func resolve(root, rel string) (string, error) {
 
 // Execute dispatches a builtin tool. tool is one of read/write/edit/glob/grep/bash/web_search/web_fetch.
 func (s *Service) Execute(ctx context.Context, tenantID uuid.UUID, appID *uuid.UUID, runID uuid.UUID, tool string, args map[string]any) (map[string]any, error) {
+	if s == nil || s.Disabled {
+		return nil, apperr.New(apperr.CodeSandboxDisabled, "代码沙箱未启用（需要管理员开启专业能力并部署 code 沙箱）")
+	}
+	if s.RemoteURL != "" {
+		return s.remoteExecute(ctx, tenantID, appID, runID, tool, args)
+	}
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -94,6 +107,8 @@ func (s *Service) Execute(ctx context.Context, tenantID uuid.UUID, appID *uuid.U
 		return s.glob(root, args)
 	case "grep":
 		return s.grep(root, args)
+	case "python":
+		return nil, apperr.New(apperr.CodeSandboxDisabled, "Python 执行需要 code-sandboxd")
 	case "bash":
 		return s.bash(ctx, root, args)
 	case "web_search", "web_fetch":

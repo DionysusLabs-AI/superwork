@@ -292,15 +292,32 @@ func (s *Service) buildTools(rc *callable.RunContext, spec map[string]any) ([]to
 	}
 	// Claw-equivalent builtin tools (confined local sandbox). Network tools are declared but always denied offline.
 	rc.Builtin = map[string]bool{}
-	allowedBuiltin := map[string]bool{"read": true, "write": true, "edit": true, "glob": true, "grep": true, "bash": true, "web_search": true, "web_fetch": true}
+	allowedBuiltin := map[string]bool{"read": true, "write": true, "edit": true, "glob": true, "grep": true, "bash": true, "web_search": true, "web_fetch": true, "python": true}
 	for _, raw := range stringSliceAny(spec["builtin_tools"]) {
 		name := strings.TrimPrefix(strings.TrimSpace(raw), "builtin://")
 		if !allowedBuiltin[name] || rc.Builtin[name] {
 			continue
 		}
+		if name == "python" {
+			// Code interpreter is an app-level professional toggle (or Claw declaration).
+			if !(rc.AllowCode && (rc.CodeInterpreter || rc.AppKind == "claw")) {
+				continue
+			}
+		} else {
+			// File/Shell/网络内置工具仅 Claw 模式持有，且需租户 Claw 开关与沙箱可用。
+			if rc.AppKind != "claw" || !rc.AllowClaw {
+				continue
+			}
+		}
 		rc.Builtin[name] = true
 		bindings = append(bindings, toolBinding{Name: "builtin__" + name, Ref: "builtin://" + name, Kind: "builtin"})
 		defs = append(defs, builtinToolDef(name))
+	}
+	// 应用级「代码解释器」开关：为 Agent/Claw 应用自动注入 python 工具（仍需审批 + 权限）。
+	if rc.AllowCode && rc.CodeInterpreter && !rc.Builtin["python"] {
+		rc.Builtin["python"] = true
+		bindings = append(bindings, toolBinding{Name: "builtin__python", Ref: "builtin://python", Kind: "builtin"})
+		defs = append(defs, builtinToolDef("python"))
 	}
 	sort.Slice(bindings, func(i, j int) bool { return bindings[i].Name < bindings[j].Name })
 	sort.Slice(defs, func(i, j int) bool { return defs[i].Function.Name < defs[j].Function.Name })
@@ -338,6 +355,9 @@ func builtinToolDef(name string) modelgw.ToolDef {
 	case "bash":
 		d.Function.Description = "在沙箱工作区执行 shell 命令（需审批，10 秒超时）"
 		d.Function.Parameters = obj(map[string]any{"command": str}, "command")
+	case "python":
+		d.Function.Description = "代码解释器：在隔离沙箱中执行 Python（需审批），工作区可读写，输出文件放 out/ 作为产物"
+		d.Function.Parameters = obj(map[string]any{"code": str, "stdin": str, "timeout_ms": map[string]any{"type": "number"}}, "code")
 	case "web_search", "web_fetch":
 		d.Function.Description = "离线版禁用"
 		d.Function.Parameters = obj(map[string]any{"query": str})

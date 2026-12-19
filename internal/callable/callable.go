@@ -26,6 +26,7 @@ import (
 	"superwork/internal/identity"
 	"superwork/internal/knowledge"
 	"superwork/internal/modelgw"
+	"superwork/internal/objstore"
 	"superwork/internal/quota"
 	"superwork/internal/registry"
 	"superwork/internal/safety"
@@ -110,6 +111,7 @@ type Services struct {
 	Sandbox       *sandbox.Service
 	Cache         *cache.Client
 	Safety        *safety.Service
+	Obj           *objstore.Store
 }
 
 type Invoker struct {
@@ -137,6 +139,10 @@ type RunContext struct {
 	Services       *Services
 	SaveCheckpoint func(ctx context.Context) error
 	Builtin        map[string]bool
+	AppKind        string
+	AllowCode      bool
+	AllowClaw      bool
+	CodeInterpreter bool
 
 	mu        sync.Mutex
 	steps     int
@@ -363,7 +369,7 @@ func (inv *Invoker) audit(rc *RunContext, c *registry.Callable, action, result, 
 
 func builtinEffect(name string) string {
 	switch name {
-	case "write", "edit", "bash":
+	case "write", "edit", "bash", "python":
 		return "write"
 	default:
 		return "read"
@@ -422,13 +428,38 @@ func (inv *Invoker) invokeBuiltin(rc *RunContext, name string, args map[string]a
 			return nil, &ApprovalPendingError{ApprovalID: ap.ID, Key: callKey, NodeID: opts.NodeID, Summary: summary}
 		}
 	}
-	out, err := inv.Svc.Sandbox.Execute(rc.Ctx, rc.TenantID, rc.AppID, rc.RunID, name, args)
-	if err != nil {
-		rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "error": err.Error()})
-		return nil, err
-	}
-	if cmd, ok := out["command"]; ok {
-		_ = cmd
+	var out map[string]any
+	var err error
+	if name == "python" {
+		code, _ := args["code"].(string)
+		stdin, _ := args["stdin"].(string)
+		timeoutMS := 10000
+		if v, ok := args["timeout_ms"].(float64); ok && v > 0 {
+			timeoutMS = int(v)
+		}
+		res, rerr := inv.Svc.Sandbox.RunPython(rc.Ctx, rc.TenantID, rc.AppID, rc.RunID, code, stdin, timeoutMS, true)
+		if rerr != nil {
+			rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "error": rerr.Error()})
+			return nil, rerr
+		}
+		if res.ExitCode != 0 {
+			ee := apperr.New(apperr.CodeExecFailed, fmt.Sprintf("Python 执行失败 (exit %d): %s", res.ExitCode, truncate(res.Stderr, 400))).WithDetails(map[string]any{"stdout": truncate(res.Stdout, 1000), "stderr": truncate(res.Stderr, 1000), "exit_code": res.ExitCode})
+			rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "error": ee.Message})
+			return nil, ee
+		}
+		arts := SaveArtifacts(rc, "code_interpreter", res.Artifacts)
+		inv.recordUsage(rc, &registry.Callable{Key: "builtin.python", Ref: ref}, "code_seconds", int64((res.DurationMS+999)/1000))
+		if inv.Svc.Audit != nil {
+			_ = inv.Svc.Audit.Log(rc.Ctx, audit.LogInput{TenantID: rc.TenantID, Actor: rc.UserID.String(), ActorType: "agent", Action: "code.execute", Resource: "sandbox", ResourceID: "python", Result: "ok", RunID: &rc.RunID,
+				Meta: map[string]any{"via": "code_interpreter", "code_sha256": codeFingerprint(code), "exit_code": res.ExitCode, "duration_ms": res.DurationMS, "artifacts": len(arts)}})
+		}
+		out = map[string]any{"stdout": res.Stdout, "stderr": res.Stderr, "exit_code": res.ExitCode, "duration_ms": res.DurationMS, "artifacts": arts, "artifacts_count": len(arts)}
+	} else {
+		out, err = inv.Svc.Sandbox.Execute(rc.Ctx, rc.TenantID, rc.AppID, rc.RunID, name, args)
+		if err != nil {
+			rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "error": err.Error()})
+			return nil, err
+		}
 	}
 	inv.recordUsage(rc, &registry.Callable{Key: "builtin." + name, Ref: ref}, "tool_calls", 1)
 	if inv.Svc.Audit != nil {
@@ -905,4 +936,10 @@ func (b *Breaker) Record(key string, ok bool) {
 		s.openUntil = time.Now().Add(60 * time.Second)
 		s.fails = 0
 	}
+}
+
+
+func codeFingerprint(code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(sum[:])
 }

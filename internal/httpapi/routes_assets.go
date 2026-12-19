@@ -29,7 +29,15 @@ func (a *API) defaultSpace(c *gin.Context) (uuid.UUID, error) {
 		return uuid.Nil, err
 	}
 	if len(spaces) == 0 {
-		return uuid.Nil, apperr.New(apperr.CodeValidation, "当前用户没有可用空间")
+		// Self-heal for tenant admins whose tenant has no space yet (e.g. legacy/imported tenant).
+		if p.TenantRole == "owner" || p.TenantRole == "admin" {
+			sp, cerr := a.id.CreateSpace(c.Request.Context(), p, "默认工作空间", "default")
+			if cerr == nil && sp != nil {
+				a.auth.Invalidate(&p.UserID)
+				return sp.ID, nil
+			}
+		}
+		return uuid.Nil, apperr.New(apperr.CodeValidation, "当前账号尚未加入任何工作空间，请联系管理员")
 	}
 	return spaces[0].ID, nil
 }

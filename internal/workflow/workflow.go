@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"superwork/internal/apperr"
+	"superwork/internal/audit"
 	"superwork/internal/callable"
 	"superwork/internal/events"
 	"superwork/internal/knowledge"
@@ -305,7 +306,7 @@ func (s *Service) execNode(rc *callable.RunContext, sp *specParsed, n *node, ctx
 	case "http":
 		return s.nodeHTTP(rc, cfg, ctx)
 	case "code":
-		return s.nodeCode(cfg, ctx)
+		return s.nodeCode(rc, cfg, ctx)
 	case "condition":
 		expr := stringVal(cfg["expression"])
 		if expr == "" {
@@ -697,13 +698,75 @@ func (s *Service) nodeHTTP(rc *callable.RunContext, cfg, ctx map[string]any) (ma
 	return map[string]any{"status": resp.StatusCode, "body": parsed}, nil
 }
 
-func (s *Service) nodeCode(cfg, ctx map[string]any) (map[string]any, error) {
+func (s *Service) nodeCode(rc *callable.RunContext, cfg, ctx map[string]any) (map[string]any, error) {
+	code := stringVal(cfg["code"])
+	lang := stringVal(cfg["language"])
+	if code != "" || lang == "python" {
+		if !rc.AllowCode {
+			return nil, apperr.New(apperr.CodeSandboxDisabled, "代码（Python）节点需要专业能力：由管理员开启代码执行并部署 code 沙箱")
+		}
+		if strings.TrimSpace(code) == "" {
+			return nil, apperr.New(apperr.CodeValidation, "代码（Python）节点缺少 code")
+		}
+		var stdinVal any = ctx
+		if cfg["input"] != nil {
+			stdinVal = resolveAny(cfg["input"], ctx)
+		}
+		sb, err := json.Marshal(stdinVal)
+		if err != nil {
+			return nil, apperr.New(apperr.CodeValidation, "代码节点输入无法序列化")
+		}
+		timeoutMS := 10000
+		if v, ok := cfg["timeout_ms"].(float64); ok && v > 0 {
+			timeoutMS = int(v)
+		}
+		res, err := s.Svc.Sandbox.RunPython(rc.Ctx, rc.TenantID, nil, rc.RunID, code, string(sb), timeoutMS, false)
+		if err != nil {
+			return nil, err
+		}
+		if res.ExitCode != 0 {
+			return nil, apperr.New(apperr.CodeExecFailed, fmt.Sprintf("Python 代码节点失败 (exit %d): %s", res.ExitCode, truncateRunes(res.Stderr, 400))).
+				WithDetails(map[string]any{"stdout": truncateRunes(res.Stdout, 1000), "stderr": truncateRunes(res.Stderr, 1000), "exit_code": res.ExitCode})
+		}
+		arts := callable.SaveArtifacts(rc, "workflow.code", res.Artifacts)
+		if s.Svc.Audit != nil {
+			sha := sha256.Sum256([]byte(code))
+			_ = s.Svc.Audit.Log(rc.Ctx, audit.LogInput{TenantID: rc.TenantID, Actor: rc.UserID.String(), ActorType: "agent", Action: "code.execute", Resource: "workflow.node", ResourceID: "code", Result: "ok", RunID: &rc.RunID,
+				Meta: map[string]any{"via": "workflow_node", "code_sha256": hex.EncodeToString(sha[:8]), "exit_code": res.ExitCode, "duration_ms": res.DurationMS, "artifacts": len(arts)}})
+		}
+		if s.Svc.Quota != nil {
+			_ = s.Svc.Quota.Record(rc.Ctx, quota.UsageRecord{TenantID: rc.TenantID, SpaceID: &rc.SpaceID, UserID: &rc.UserID, AppID: rc.AppID, RunID: &rc.RunID,
+				Kind: "code_seconds", Qty: int64((res.DurationMS + 999) / 1000), Unit: "seconds", Model: "sandbox", Meta: map[string]any{"node": "code"}})
+		}
+		out := map[string]any{"stdout": res.Stdout, "stderr": res.Stderr, "exit_code": res.ExitCode, "duration_ms": res.DurationMS, "artifacts": arts}
+		stdout := strings.TrimSpace(res.Stdout)
+		mode := stringVal(cfg["output_mode"])
+		if mode != "text" && stdout != "" {
+			var parsed any
+			if json.Unmarshal([]byte(stdout), &parsed) == nil {
+				if m, ok := parsed.(map[string]any); ok {
+					for k, v := range m {
+						out[k] = v
+					}
+					out["result"] = m
+				} else {
+					out["result"] = parsed
+				}
+				out["text"] = stdout
+				return out, nil
+			}
+		}
+		out["result"] = stdout
+		out["text"] = stdout
+		return out, nil
+	}
+	// Legacy safe expression node (pure arithmetic, no execution environment).
 	if !boolVal(cfg["enabled"]) {
-		return nil, apperr.New(apperr.CodeSandboxDisabled, "代码节点默认关闭（需在配置中显式启用本地受限求值）")
+		return nil, apperr.New(apperr.CodeSandboxDisabled, "代码节点默认关闭（Python 节点需专业能力；旧表达式节点需 enabled=true）")
 	}
 	expr := stringVal(cfg["expression"])
 	if expr == "" {
-		return nil, apperr.New(apperr.CodeValidation, "代码节点缺少 expression")
+		return nil, apperr.New(apperr.CodeValidation, "代码节点缺少 expression 或 code")
 	}
 	expr = substitute(expr, ctx)
 	v, err := evalArithmetic(expr)

@@ -103,6 +103,25 @@ func (s *Service) ExecuteRun(ctx context.Context, runID uuid.UUID) error {
 	if rc.Budget.MaxSteps == 0 {
 		rc.Budget = callable.DefaultBudget()
 	}
+	// Resolve capability flags for this run's user (code/claw/AI toggles) and app mode.
+	if s.caps != nil {
+		if caps, cerr := s.caps.Resolve(ctx, r.UserID, r.TenantID); cerr == nil && caps != nil {
+			rc.AllowCode = caps.Code
+			rc.AllowClaw = caps.Claw
+		}
+	}
+	if r.AppID != nil {
+		var appKind string
+		var appCfgRaw []byte
+		if qerr := s.st.Pool.QueryRow(ctx, `SELECT kind, config FROM apps WHERE id=$1 AND tenant_id=$2`, *r.AppID, r.TenantID).Scan(&appKind, &appCfgRaw); qerr == nil {
+			rc.AppKind = appKind
+			appCfg := map[string]any{}
+			_ = json.Unmarshal(appCfgRaw, &appCfg)
+			if b, ok := appCfg["code_interpreter"].(bool); ok {
+				rc.CodeInterpreter = b
+			}
+		}
+	}
 	seqVar := seq
 	rc.SaveCheckpoint = func(cctx context.Context) error {
 		sj, err := json.Marshal(rc.State)
@@ -118,7 +137,12 @@ func (s *Service) ExecuteRun(ctx context.Context, runID uuid.UUID) error {
 	var out map[string]any
 	rootKind := "workflow"
 	var execErr error
-	if strings.HasPrefix(r.RootRef, "app://") {
+	// Runtime gates: Claw workspace tools and code interpreter require capability + flags.
+	if rc.AppKind == "claw" && !rc.AllowClaw {
+		execErr = apperr.New(apperr.CodeSandboxDisabled, "Claw 工作区能力未启用：需管理员开启 Claw 开关并部署代码沙箱")
+	} else if rc.CodeInterpreter && !rc.AllowCode {
+		execErr = apperr.New(apperr.CodeSandboxDisabled, "代码解释器未启用：需管理员开启代码执行并部署代码沙箱")
+	} else if strings.HasPrefix(r.RootRef, "app://") {
 		rootKind = "standard"
 		out, execErr = s.execStandardApp(rc, r)
 	} else {

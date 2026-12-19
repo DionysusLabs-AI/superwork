@@ -1,10 +1,29 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
-import { api, fmtTime, listOf, asObj } from '../api'
+import { api, downloadFile, fmtTime, listOf, asObj } from '../api'
 import { Alert, EventList, Json, KV, StatusBadge, toast } from '../ui'
+import Icon from '../icons'
 
 const TERMINAL = ['succeeded', 'failed', 'cancelled']
+
+function fmtSize(n) {
+  const v = Number(n) || 0
+  if (v < 1024) return `${v} B`
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`
+  return `${(v / 1024 / 1024).toFixed(1)} MB`
+}
+
+function pickSummary(output, errObj, status) {
+  if (status === 'succeeded' && output) {
+    for (const k of ['content', 'reply', 'text', 'answer']) {
+      if (typeof output[k] === 'string' && output[k].trim()) return output[k]
+    }
+    if (typeof output.result === 'string' && output.result.trim()) return output.result
+  }
+  if (status === 'failed' && errObj) return `[${errObj.code || 'ERROR'}] ${errObj.message || '运行失败'}`
+  return ''
+}
 
 export default function RunDetail() {
   const { id } = useParams()
@@ -16,6 +35,7 @@ export default function RunDetail() {
 
   const runQ = useQuery({ queryKey: ['run', id], queryFn: () => api(`/runs/${id}`), refetchInterval: (q) => (TERMINAL.includes(q.state.data?.status) ? false : 1200) })
   const eventsQ = useQuery({ queryKey: ['run-events', id], queryFn: () => api(`/runs/${id}/events.json`), refetchInterval: (q) => (TERMINAL.includes(runQ.data?.status) ? false : 1200) })
+  const artifactsQ = useQuery({ queryKey: ['run-artifacts', id], queryFn: () => api(`/runs/${id}/artifacts`) })
   const apprQ = useQuery({ queryKey: ['approvals', 'pending'], queryFn: () => api('/approvals?status=pending'), refetchInterval: 3000 })
   const run = runQ.data
   if (runQ.isLoading || !run) return <div className="muted">加载中...</div>
@@ -24,6 +44,7 @@ export default function RunDetail() {
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['run', id] })
     qc.invalidateQueries({ queryKey: ['run-events', id] })
+    qc.invalidateQueries({ queryKey: ['run-artifacts', id] })
     qc.invalidateQueries({ queryKey: ['approvals', 'pending'] })
   }
 
@@ -34,6 +55,9 @@ export default function RunDetail() {
   usage = asObj(run.usage)
   budget = asObj(run.budget)
   input = asObj(run.input)
+  const artifacts = listOf(artifactsQ.data)
+  const summary = pickSummary(output, errObj, run.status)
+  const events = listOf(eventsQ.data)
 
   const act = async (fn, okMsg) => {
     setBusy(true)
@@ -47,6 +71,9 @@ export default function RunDetail() {
   const cancel = () => act(() => api(`/runs/${id}/cancel`, { method: 'POST' }), '已取消')
   const loadReplay = async () => {
     try { const r = await api(`/runs/${id}/replay`, { method: 'POST' }); setReplay(r) } catch (e) { toast(e.message, 'error') }
+  }
+  const downloadArtifact = async (a) => {
+    try { await downloadFile(`/runs/${id}/artifacts/${a.id}/download`, a.name); toast(`已下载 ${a.name}`) } catch (e) { toast(e.message, 'error') }
   }
 
   return (
@@ -99,28 +126,55 @@ export default function RunDetail() {
         </div>
       )}
 
-      {run.status === 'failed' && errObj && <Alert kind="error">运行失败 [{errObj.code}]：{errObj.message}</Alert>}
-      {run.status === 'succeeded' && <Alert kind="ok">运行成功</Alert>}
-
-      <div className="grid grid-2">
-        <div className="card">
-          <div className="card-title">基本信息</div>
-          <KV items={[
-            ['运行 ID', <span className="mono">{run.id}</span>],
-            ['状态', <StatusBadge status={run.status} />],
-            ['入口', <span className="mono">{run.root_ref}</span>],
-            ['输入', <Json value={input} light />],
-            ['输出', output ? <Json value={output} light /> : <span className="muted">-</span>],
-            ['用量', <span className="small">步数 {usage.steps || 0} · 工具 {usage.tool_calls || 0} · Token {usage.tokens || 0} · 耗时 {usage.wall_ms || 0}ms</span>],
-            ['预算', <span className="small">max_steps {budget.max_steps} · max_tool_calls {budget.max_tool_calls} · max_tokens {budget.max_tokens} · max_depth {budget.max_depth}</span>],
-            ['开始/结束', `${fmtTime(run.started_at)} → ${fmtTime(run.ended_at)}`],
-          ]} />
+      <div className="card">
+        <div className="row-between" style={{ marginBottom: 8 }}>
+          <div className="card-title" style={{ margin: 0 }}>运行结果</div>
+          <span className="small muted">耗时 {usage.wall_ms || 0} ms · {usage.steps || 0} 步</span>
         </div>
-        <div className="card">
-          <div className="card-title">事件流（{listOf(eventsQ.data).length}）</div>
-          {listOf(eventsQ.data).length === 0 ? <div className="empty">暂无事件</div> : <div style={{ maxHeight: 520, overflowY: 'auto' }}><EventList events={listOf(eventsQ.data)} /></div>}
-        </div>
+        {run.status === 'failed' && <Alert kind="error">运行失败 [{errObj?.code || 'ERROR'}]：{errObj?.message || ''}</Alert>}
+        {run.status === 'succeeded' && summary && <div className="run-summary-text">{summary}</div>}
+        {run.status === 'succeeded' && !summary && <Alert kind="ok">运行成功（无文本输出，见下方技术详情）</Alert>}
+        {(run.status === 'running' || run.status === 'queued') && <div className="run-status-line"><span className="dot warn" />正在执行，页面会自动刷新…</div>}
+        {run.status === 'cancelled' && <Alert kind="warn">运行已取消</Alert>}
+        {artifacts.length > 0 && (
+          <>
+            <div className="section-title" style={{ marginTop: 14 }}>产物文件（{artifacts.length}）</div>
+            <div className="artifact-list">
+              {artifacts.map((a) => (
+                <div key={a.id} className="artifact-row">
+                  <Icon name="download" size={14} />
+                  <span className="name" title={a.name}>{a.name}</span>
+                  <span className="small muted nowrap">{a.source} · {fmtSize(a.size)}</span>
+                  <button className="btn btn-sm" onClick={() => downloadArtifact(a)}>下载</button>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
       </div>
+
+      <details className="tech-details">
+        <summary>技术详情：输入输出、用量、事件流（{events.length}）</summary>
+        <div className="grid grid-2" style={{ marginTop: 8 }}>
+          <div className="card">
+            <div className="card-title">基本信息</div>
+            <KV items={[
+              ['运行 ID', <span className="mono">{run.id}</span>],
+              ['状态', <StatusBadge status={run.status} />],
+              ['入口', <span className="mono">{run.root_ref}</span>],
+              ['输入', <Json value={input} light />],
+              ['输出', output ? <Json value={output} light /> : <span className="muted">-</span>],
+              ['用量', <span className="small">步数 {usage.steps || 0} · 工具 {usage.tool_calls || 0} · Token {usage.tokens || 0} · 耗时 {usage.wall_ms || 0}ms</span>],
+              ['预算', <span className="small">max_steps {budget.max_steps} · max_tool_calls {budget.max_tool_calls} · max_tokens {budget.max_tokens} · max_depth {budget.max_depth}</span>],
+              ['开始/结束', `${fmtTime(run.started_at)} → ${fmtTime(run.ended_at)}`],
+            ]} />
+          </div>
+          <div className="card">
+            <div className="card-title">事件流（{events.length}）</div>
+            {events.length === 0 ? <div className="empty">暂无事件</div> : <div style={{ maxHeight: 520, overflowY: 'auto' }}><EventList events={events} /></div>}
+          </div>
+        </div>
+      </details>
 
       {replay && (
         <div className="card">

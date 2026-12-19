@@ -31,11 +31,13 @@ if [ ! -d "$ROOT_DIR/vendor" ]; then
   ( cd "$ROOT_DIR" && go mod vendor )
 fi
 
+EXTRA=()
+if grep -qE '^SANDBOX_URL=http' .env; then EXTRA+=(--profile code); echo "[install] 检测到 SANDBOX_URL，启用 code profile（代码沙箱）"; fi
 echo "[install] 构建镜像..."
-docker compose build
+docker compose "${EXTRA[@]}" build
 
 echo "[install] 启动 core profile (superwork + docengine + postgres + valkey + seaweedfs)..."
-docker compose up -d
+docker compose "${EXTRA[@]}" up -d
 
 echo "[install] 等待 readyz..."
 ok=0

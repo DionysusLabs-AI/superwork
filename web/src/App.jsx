@@ -18,6 +18,7 @@ import { Usage, Permissions, Ops, Audit } from './pages/Ops'
 import Billing from './pages/Billing'
 import ContentSafety from './pages/ContentSafety'
 import CloudDrive from './pages/CloudDrive'
+import CodeSandbox from './pages/CodeSandbox'
 import Portal from './pages/Portal'
 
 function Protected({ children }) {
@@ -43,6 +44,7 @@ export default function App() {
         <Route path="/models" element={<Models />} />
         <Route path="/memory" element={<Memory />} />
         <Route path="/drive" element={<CloudDrive />} />
+        <Route path="/code" element={<CodeSandbox />} />
         <Route path="/credentials" element={<Credentials />} />
         <Route path="/prompts" element={<Prompts />} />
         <Route path="/runs" element={<Runs />} />

@@ -16,6 +16,7 @@ import (
 	"superwork/internal/audit"
 	"superwork/internal/authz"
 	"superwork/internal/callable"
+	"superwork/internal/capability"
 	"superwork/internal/config"
 	"superwork/internal/events"
 	"superwork/internal/identity"
@@ -73,6 +74,7 @@ type Service struct {
 	worker   *jobs.Worker
 	wf       *workflow.Service
 	ag       *agent.Service
+	caps     *capability.Service
 }
 
 func NewService(st *store.Store, cfg *config.Config, id *identity.Service, az *authz.Service, reg *registry.Service, inv *callable.Invoker, svc *callable.Services, appr *approval.Service, aud *audit.Service) *Service {
@@ -80,6 +82,7 @@ func NewService(st *store.Store, cfg *config.Config, id *identity.Service, az *a
 }
 
 func (s *Service) SetWorker(w *jobs.Worker) { s.worker = w }
+func (s *Service) SetCapabilities(c *capability.Service) { s.caps = c }
 
 // CreateRun creates a queued run and enqueues its execution job.
 func (s *Service) CreateRun(ctx context.Context, p *identity.Principal, in CreateRunInput) (*Run, error) {

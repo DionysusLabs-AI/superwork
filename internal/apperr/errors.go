@@ -31,6 +31,8 @@ const (
 	CodePackSignature      = "E_PACK_SIGNATURE"
 	CodeSandboxDisabled    = "E_SANDBOX_DISABLED"
 	CodeSafetyBlocked      = "E_SAFETY_BLOCKED"
+	CodeFeatureDisabled    = "E_FEATURE_DISABLED"
+	CodeExecFailed         = "E_CODE_EXEC_FAILED"
 	CodeToolRateLimit      = "E_TOOL_RATE_LIMITED"
 	CodeToolFailed         = "E_TOOL_FAILED"
 	CodeInternal           = "E_INTERNAL"
