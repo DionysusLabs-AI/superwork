@@ -11,4 +11,4 @@ Third-party components (see docs/adr/0008-license-apache-core.md and docs/02-技
   openpyxl (MIT), python-pptx (MIT), BeautifulSoup4 (MIT), lxml (BSD-3-Clause), PyYAML (MIT), Markdown (BSD-3-Clause)
 - PostgreSQL (PostgreSQL License), pgvector (PostgreSQL License), Valkey (BSD-3-Clause), SeaweedFS (Apache-2.0)
 
-No AGPL/GPL/SSPL/RSAL code is linked into the core. Dify code is not used.
+No AGPL/GPL/SSPL/RSAL code is linked into the core. All core code is original to this project.

@@ -592,7 +592,7 @@ func (inv *Invoker) runTool(rc *RunContext, c *registry.Callable, spec map[strin
 		if orderID == "" {
 			orderID = "SO-1001"
 		}
-		return map[string]any{"order_id": orderID, "status": "已发货", "amount": 12800.0, "customer": "葛洲坝交投", "currency": "CNY"}, nil
+		return map[string]any{"order_id": orderID, "status": "已发货", "amount": 12800.0, "customer": "示例客户", "currency": "CNY"}, nil
 	case "builtin.erp.create_ticket":
 		orderID, _ := args["order_id"].(string)
 		title, _ := args["title"].(string)

@@ -56,7 +56,7 @@ type specParsed struct {
 	Model   string         `json:"model"`
 }
 
-// NodeTypes is the canonical node palette (ADP aligned, offline adjusted).
+// NodeTypes is the canonical node palette (offline adjusted).
 var NodeTypes = []map[string]any{
 	{"group": "信息收集", "type": "param_extract", "name": "参数提取"},
 	{"group": "信息收集", "type": "human_input", "name": "选项卡 / 文件收集 / 文本收集（人工交互）"},
