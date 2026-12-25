@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="site/assets/superwork-logo.svg" width="88" height="88" alt="SuperWork logo">
+
 # SuperWork
 
 **开放的企业级 Agent 平台** —— 开源自托管，把模型、知识、工具、流程和权限收进一个你完全掌控的系统。

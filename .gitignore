@@ -43,3 +43,4 @@ Thumbs.db
 # ui screenshots
 web/.shots/
 e2e/shots/
+site/.preview/

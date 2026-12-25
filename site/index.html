@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SuperWork 超级工坊 — 开源企业级 Agent 平台</title>
+<meta name="description" content="SuperWork（超级工坊）是开源、可离线部署的企业级 Agent 平台：员工在智能工作台里对话、传文件，Agent 查知识库、调工具、跑代码，直接交付 Word、Excel、PPT 和看板；管理员用多租户、审批、审计和模型网关把 AI 管住。Apache-2.0，全部功能都在仓库里。">
+<meta name="theme-color" content="#f8f8f6">
+<link rel="canonical" href="https://funnyai.cloud/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://funnyai.cloud/">
+<meta property="og:title" content="SuperWork 超级工坊 — 开源企业级 Agent 平台">
+<meta property="og:description" content="让 AI 真正把活干完，还管得住。开源自托管的企业级 Agent 平台：智能工作台、知识库、工作流、业务插件、审批与审计。Apache-2.0。">
+<meta property="og:image" content="https://funnyai.cloud/assets/img/workbench-chat.webp">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Organization","name":"SuperWork 超级工坊","url":"https://funnyai.cloud/","email":"dionysuslabs.ai@gmail.com","sameAs":["https://github.com/DionysusLabs-AI/superwork","https://github.com/DionysusLabs-AI"]}
+</script>
+<script>document.documentElement.classList.add('js')</script>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- 图标库 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.6 20c.9-3.4 3.8-5.4 7.4-5.4s6.5 2 7.4 5.4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.2 19 6v5.6c0 4.2-2.8 7.4-7 9.2-4.2-1.8-7-5-7-9.2V6l7-2.8Z"/><path d="m8.8 12 2.3 2.3 4.1-4.4"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.4" rx="1.8"/><rect x="3.5" y="13.6" width="17" height="6.4" rx="1.8"/><path d="M7 7.2h.01M7 16.8h.01M11 7.2h5M11 16.8h5"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 20v-7M12 20V5M17 20v-10"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.5h8l4.5 4.5v12.5H6z"/><path d="M14 3.5V8h4.5M9 12.5h6M9 16h6"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5c2.8-.9 5.5-.8 8 .6 2.5-1.4 5.2-1.5 8-.6v13c-2.8-.9-5.5-.8-8 .6-2.5-1.4-5.2-1.5-8-.6z"/><path d="M12 6.1v13"/></symbol>
+    <symbol id="i-flow" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="5" rx="1.4"/><rect x="15" y="4" width="6" height="5" rx="1.4"/><rect x="9" y="15" width="6" height="5" rx="1.4"/><path d="M6 9v3h12V9M12 12v3"/></symbol>
+    <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M10 4.5a2 2 0 1 1 4 0H18a1.5 1.5 0 0 1 1.5 1.5v4a2 2 0 1 0 0 4v4a1.5 1.5 0 0 1-1.5 1.5h-4a2 2 0 1 0-4 0H6A1.5 1.5 0 0 1 4.5 18v-4a2 2 0 1 1 0-4V6A1.5 1.5 0 0 1 6 4.5z"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3 19c.7-2.8 3-4.4 6-4.4s5.3 1.6 6 4.4"/><path d="M15.5 5.8a3 3 0 0 1 0 5.4M17.5 15c2 .5 3.2 1.9 3.7 4"/></symbol>
+    <symbol id="i-check-shield" viewBox="0 0 24 24"><path d="M12 3.2 19 6v5.6c0 4.2-2.8 7.4-7 9.2-4.2-1.8-7-5-7-9.2V6l7-2.8Z"/><path d="M9 12.2l2 2 4-4.2"/></symbol>
+    <symbol id="i-chain" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/></symbol>
+    <symbol id="i-gateway" viewBox="0 0 24 24"><path d="M4 8h16M4 16h16"/><circle cx="8" cy="8" r="2.2"/><circle cx="16" cy="16" r="2.2"/><path d="M8 10.2V16M16 13.8V8"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="M12 3 20 7v10l-8 4-8-4V7z"/><path d="M4.5 7.3 12 11l7.5-3.7M12 11v9"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 4v15M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M9 5H5.5A1.5 1.5 0 0 0 4 6.5v12A1.5 1.5 0 0 0 5.5 20h12a1.5 1.5 0 0 0 1.5-1.5V15"/><path d="M13 4h7v7M20 4l-9 9"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M5.5 15.5A1.5 1.5 0 0 1 4 14V5.5A1.5 1.5 0 0 1 5.5 4H14a1.5 1.5 0 0 1 1.5 1.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.6L19.5 10l-5.7 1.9L12 17.5l-1.8-5.6L4.5 10l5.7-1.4z"/><path d="M18.5 16.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5.2" width="18" height="13.6" rx="2.4"/><path d="m4.2 7.4 7.8 5.6 7.8-5.6"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 11.4c0 3.9-3.6 7-8 7-1 0-2-.2-2.9-.5L5 19.4l1.3-3.4C5 14.7 4 13.2 4 11.4c0-3.9 3.6-7 8-7s8 3.1 8 7Z"/><path d="M8.8 11h.01M12 11h.01M15.2 11h.01"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 4.5h11l3 3v12H5z"/><path d="M15.5 4.5v3.5H19M8.5 12h7M8.5 15.5h5"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 2.8a9.2 9.2 0 0 0-2.9 17.9c.46.08.63-.2.63-.44v-1.7c-2.56.56-3.1-1.1-3.1-1.1-.42-1.07-1.03-1.35-1.03-1.35-.84-.58.06-.56.06-.56.93.06 1.42.95 1.42.95.83 1.42 2.17 1.01 2.7.77.08-.6.32-1.01.59-1.24-2.05-.23-4.2-1.02-4.2-4.55 0-1 .36-1.83.95-2.47-.1-.23-.41-1.17.09-2.44 0 0 .77-.25 2.53.94a8.8 8.8 0 0 1 4.6 0c1.76-1.19 2.53-.94 2.53-.94.5 1.27.19 2.21.09 2.44.59.64.95 1.46.95 2.47 0 3.54-2.16 4.32-4.21 4.55.33.28.62.84.62 1.7v2.53c0 .24.17.53.64.44A9.2 9.2 0 0 0 12 2.8Z" fill="currentColor" stroke="none"/></symbol>
+  </defs>
+</svg>
+
+<header class="site-header" id="top">
+  <div class="wrap header-inner">
+    <a class="brand" href="#top" aria-label="SuperWork 首页">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 128 128" fill="none"><rect width="128" height="128" rx="31" fill="#1f6feb"/><path fill="#ffffff" d="M 13.52 88.50 L 35.46 88.50 A 14.45 14.45 0 0 0 35.46 59.60 L 27.97 59.60 A 5.65 5.65 0 0 1 27.97 48.30 L 45.85 48.30 A 5.65 5.65 0 0 1 51.27 52.35 L 61.94 88.50 L 71.11 88.50 L 80.98 55.05 L 90.85 88.50 L 100.02 88.50 L 114.48 39.50 L 105.30 39.50 L 95.43 72.95 L 85.57 39.50 L 76.39 39.50 L 66.52 72.95 L 59.71 49.86 A 14.45 14.45 0 0 0 45.85 39.50 L 27.97 39.50 A 14.45 14.45 0 0 0 27.97 68.40 L 35.46 68.40 A 5.65 5.65 0 0 1 35.46 79.70 L 13.52 79.70 Z"/></svg>
+      </span>
+      <span class="brand-text"><b>SuperWork</b><span>超级工坊</span></span>
+    </a>
+    <nav class="nav" aria-label="主导航">
+      <a href="#what">是什么</a>
+      <a href="#workbench">工作台</a>
+      <a href="#scenes">能干什么</a>
+      <a href="#governance">企业治理</a>
+      <a href="#architecture">架构</a>
+      <a href="#deploy">部署</a>
+      <a href="/plugins/">插件市场</a>
+      <a href="#contact">联系</a>
+    </nav>
+    <a class="btn btn-ghost btn-sm header-gh" href="https://github.com/DionysusLabs-AI/superwork" target="_blank" rel="noopener">
+      <svg class="ico" aria-hidden="true"><use href="#i-github"/></svg>GitHub
+    </a>
+  </div>
+</header>
+
+<main>
+
+<!-- ============ HERO ============ -->
+<section class="hero">
+  <div class="wrap hero-inner">
+    <div class="eyebrow-pill reveal"><span class="dot"></span>开源 · 可离线部署 · Apache-2.0</div>
+    <h1 class="reveal"><span class="nowrap">让 AI 真正把活干完，</span><br><span class="grad">还管得住。</span></h1>
+    <p class="hero-lead reveal">SuperWork（超级工坊）是一个<strong>开源、可自托管的企业级 Agent 平台</strong>。员工在工作台里对话、传文件，Agent 查知识库、调工具、跑代码，直接交付 Word、Excel、PPT 和看板；管理员用多租户、审批、审计和模型网关兜底。</p>
+    <div class="hero-cta reveal">
+      <a class="btn btn-primary" href="#what">看看它能干什么<svg class="ico" aria-hidden="true"><use href="#i-arrow-down"/></svg></a>
+      <a class="btn btn-ghost" href="https://github.com/DionysusLabs-AI/superwork" target="_blank" rel="noopener"><svg class="ico" aria-hidden="true"><use href="#i-github"/></svg>GitHub 源码</a>
+    </div>
+
+    <div class="hero-shot reveal">
+      <figure class="shot shot-hero" data-zoom data-caption="智能工作台：上传 2025 年区域销售 CSV，Agent 跑 Python 算出结论、导出 Excel、画出柱状图">
+        <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">127.0.0.1:8080 · 智能工作台</span></div>
+        <img src="assets/img/workbench-chat.webp" width="2000" height="1250" alt="SuperWork 智能工作台：对话中直接产出结论、Excel 与柱状图" fetchpriority="high">
+      </figure>
+    </div>
+
+    <div class="stats reveal" role="list">
+      <div class="stat" role="listitem"><b>100%</b><span>Apache-2.0 全量开源<br>没有商业版与付费墙</span></div>
+      <div class="stat" role="listitem"><b>21 类</b><span>工作流节点<br>DAG 可视化编排</span></div>
+      <div class="stat" role="listitem"><b>9 维度</b><span>合同审查官方插件<br>逐条证据锚定原文</span></div>
+      <div class="stat" role="listitem"><b>0</b><span>外部网络依赖<br>内网离线即可运行</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 01 是什么 ============ -->
+<section class="section" id="what">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">01 / 它是什么</div>
+      <h2>不是聊天套壳，<br>是能干活、也管得住的 AI 工作系统。</h2>
+      <p class="lead">大多数 AI 产品停在对话框里：给你一段建议，活还得自己干。SuperWork 把<strong>模型、知识、工具、执行环境和治理</strong>收进同一个系统——员工这边像个随时能派活的同事，管理员这边像给 AI 装了一套门禁和监控。</p>
+    </div>
+
+    <div class="persona-grid">
+      <article class="card persona reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-user"/></svg></div>
+        <h3>员工眼里：<br>一个能派活的 AI 同事</h3>
+        <p>传一份表格，说一句话，拿到的是算好的数据、画好的图、写好的周报和 PPT。回答能引用公司知识库原文，不是泛泛而谈。</p>
+        <ul class="ticks">
+          <li>上传即分析，数字真算不靠猜</li>
+          <li>产物可预览、可下载、可继续追问</li>
+          <li>会话、项目、模型、技能一个工作台搞定</li>
+        </ul>
+      </article>
+      <article class="card persona reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-shield"/></svg></div>
+        <h3>管理员眼里：<br>一套管得住的闸门</h3>
+        <p>谁能用哪个模型、哪个知识库、哪个工具，写操作要不要批，每一次调用记了什么——全部写进策略里，而不是靠自觉。</p>
+        <ul class="ticks">
+          <li>多租户 + 空间 / 部门 / 角色三级权限</li>
+          <li>写操作强制审批，批量批、超时升级</li>
+          <li>审计日志只追加，每租户哈希链可校验</li>
+        </ul>
+      </article>
+      <article class="card persona reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-server"/></svg></div>
+        <h3>IT 眼里：<br>一套装进机房的系统</h3>
+        <p>一条 <code>docker compose</code> 命令起步，数据不出内网。模型接任意 OpenAI 兼容服务或本地 vLLM，业务能力以插件包扩展，不改内核。</p>
+        <ul class="ticks">
+          <li>单机离线部署，密钥自动生成</li>
+          <li>Go 单体 + 内嵌 React 控制台</li>
+          <li>插件用带签名的 <code>.swpkg</code> 安装，隔离进程运行</li>
+        </ul>
+      </article>
+    </div>
+
+    <div class="strip reveal">
+      <div class="strip-item"><svg aria-hidden="true"><use href="#i-close"/></svg><span>不是一个换了皮肤的大模型聊天框</span></div>
+      <div class="strip-item"><svg aria-hidden="true"><use href="#i-close"/></svg><span>不是只能演示的工作流玩具</span></div>
+      <div class="strip-arrow" aria-hidden="true"><svg><use href="#i-arrow-right"/></svg></div>
+      <div class="strip-item is-good"><svg aria-hidden="true"><use href="#i-check"/></svg><span>工作台 + Agent 运行时 + 工作流 + 知识库 + 治理 + 插件，一套齐</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 02 工作台 ============ -->
+<section class="section section-alt" id="workbench">
+  <div class="wrap">
+    <div class="split">
+      <div class="split-copy reveal">
+        <div class="eyebrow">02 / 智能工作台</div>
+        <h2>上传文件，说一句话，<br>拿到的是一份成品。</h2>
+        <p class="lead">工作台不是聊天窗口换个皮肤。Agent 在会话级沙箱里读写文件、调 Python、生成文档，产物直接挂在对话里预览、下载，还能接着改。</p>
+        <ul class="feature-list">
+          <li>
+            <span class="fl-ico"><svg aria-hidden="true"><use href="#i-chart"/></svg></span>
+            <div><b>真数据计算</b><p><code>pandas</code> / <code>matplotlib</code> / <code>openpyxl</code> 在隔离沙箱里执行，图表是算出来画出来的，不是编的。</p></div>
+          </li>
+          <li>
+            <span class="fl-ico"><svg aria-hidden="true"><use href="#i-file"/></svg></span>
+            <div><b>真文件交付</b><p>产物支持 xlsx、docx、pptx、png、html，对话内直接预览，一键下载带走。</p></div>
+          </li>
+          <li>
+            <span class="fl-ico"><svg aria-hidden="true"><use href="#i-book"/></svg></span>
+            <div><b>懂企业的知识</b><p>可挂载知识库做混合检索；内置 6 个技能：表格分析、Word 报告、PPT、网页看板、周报月报、数据清洗，还能装第三方技能。</p></div>
+          </li>
+          <li>
+            <span class="fl-ico"><svg aria-hidden="true"><use href="#i-spark"/></svg></span>
+            <div><b>长任务靠得住</b><p>流式输出、运行中追加指令（steer）、检查点续跑、JSON Schema 校验重试、重复调用检测。</p></div>
+          </li>
+        </ul>
+        <p class="demo-hint">首屏截图用的就是这份示例数据：<a href="assets/demo/2025_regional_sales.csv" download>2025_regional_sales.csv</a>。装好之后，你也可以上传它试一遍。</p>
+      </div>
+      <div class="split-media reveal">
+        <figure class="shot" data-zoom data-caption="工作台首页：一个输入框，加文件、引知识库、挑模型、配技能都在这里">
+          <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">智能工作台 · 新任务</span></div>
+          <img src="assets/img/workbench-home.webp" width="2000" height="1250" alt="SuperWork 智能工作台首页" loading="lazy">
+        </figure>
+        <figure class="shot shot-small" data-zoom data-caption="运行记录：一次周报任务的交付物「项目周报.docx」可直接下载">
+          <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">运行记录 · 产物交付</span></div>
+          <img src="assets/img/run-docx.webp" width="2000" height="1250" alt="运行详情：生成项目周报.docx 产物" loading="lazy">
+        </figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 03 能干什么 ============ -->
+<section class="section" id="scenes">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">03 / 能干什么</div>
+      <h2>四个拿来就能干活的场景。</h2>
+      <p class="lead">知识库、工作流、业务插件、应用与多 Agent——不是功能清单，而是四张真界面截图。</p>
+    </div>
+
+    <!-- 场景 A：知识库 -->
+    <div class="scene reveal">
+      <div class="scene-copy">
+        <div class="scene-tag"><span>A</span>企业知识库</div>
+        <h3>问制度、查合同、找法规，<br>答案带着出处。</h3>
+        <p>把制度文件、合同范本、法规丢进知识库，员工在问答里直接引用。检索同时跑向量（pgvector HNSW）与中文全文，RRF 融合，可选 rerank；召回测试把命中片段和分数摊开给你看。</p>
+        <ul class="ticks">
+          <li>空间边界 + 密级 + 可见范围（空间 / 租户 / 部门 / 个人）</li>
+          <li>四种分块策略：通用 / 父子 / 表格 / 问答</li>
+          <li>解析 PDF、DOCX、XLSX、PPTX、HTML、MD，可选 OCR</li>
+        </ul>
+      </div>
+      <div class="scene-media">
+        <figure class="shot" data-zoom data-caption="知识库召回测试：混合检索命中「差旅报销制度」，附排序与分数">
+          <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">知识库 · 召回测试</span></div>
+          <img src="assets/img/knowledge-recall.webp" width="2000" height="1250" alt="知识库召回测试结果页面" loading="lazy">
+        </figure>
+      </div>
+    </div>
+
+    <!-- 场景 B：工作流 -->
+    <div class="scene scene-flip reveal">
+      <div class="scene-copy">
+        <div class="scene-tag"><span>B</span>可视化工作流</div>
+        <h3>把流程画出来，<br>让人和 AI 一起跑。</h3>
+        <p>DAG 画布，拖节点、连线条、配参数。模型调用、意图识别、参数抽取、知识检索、代码、HTTP、人工输入、循环、批处理都在同一张画布上，条件分支和变量聚合也支持。</p>
+        <ul class="ticks">
+          <li>21 类节点，支持循环与批处理（≤ 50）</li>
+          <li>人工输入节点会挂起，等人点了才继续</li>
+          <li>工作流与 Agent 可互相调用，深度 ≤ 3 带循环检测</li>
+        </ul>
+      </div>
+      <div class="scene-media">
+        <figure class="shot" data-zoom data-caption="工作流画布：招投标审核流程，节点 / 分支 / 结束一目了然">
+          <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">工作流 · 招投标审核流程</span></div>
+          <img src="assets/img/workflow.webp" width="2000" height="1250" alt="SuperWork 可视化工作流画布" loading="lazy">
+        </figure>
+      </div>
+    </div>
+
+    <!-- 场景 C：插件 -->
+    <div class="scene scene-stack reveal">
+      <div class="scene-copy scene-copy-wide">
+        <div class="scene-tag"><span>C</span>官方业务插件</div>
+        <h3>合同审查、招投标审核——装上就是能干活的业务应用。</h3>
+        <p>不是演示 Demo，是仓库里自带的两个插件：读文件、逐条审、标风险、给修改建议、锚定原文、导出报告。插件以带 ed25519 签名的 <code>.swpkg</code> 安装，由 <code>plugin-daemon</code> 在隔离进程里运行；调模型、读文档、写存储都经过内核网关，受鉴权、审批与审计约束。</p>
+        <a class="btn btn-ghost" href="/plugins/" style="margin-top:16px">去插件市场下载<svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+      </div>
+      <div class="scene-media">
+        <figure class="shot" data-zoom data-caption="合同审查插件：9 个维度逐条审查，风险等级筛选，意见锚定到合同原文坐标">
+          <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">业务插件 · 合同审查</span></div>
+          <img src="assets/img/contract.webp" width="2000" height="1250" alt="合同审查插件结果页" loading="lazy">
+        </figure>
+        <figure class="shot shot-small" data-zoom data-caption="招投标插件：清标评分由代码确定性复算，报价、基准价、得分都可追溯">
+          <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">业务插件 · 招投标清标评分</span></div>
+          <img src="assets/img/bidding-pricing.webp" width="2000" height="1250" alt="招投标插件清标评分页面" loading="lazy">
+        </figure>
+      </div>
+      <div class="plugin-facts">
+        <div class="pf"><b>合同审查</b><span>9 个维度并行审查 · 证据锚定原文 · 逐项处置（采纳 / 修改后采纳 / 驳回）· 导出 Word 报告</span></div>
+        <div class="pf"><b>招投标审核</b><span>招标 7 维度、投标 5 维度 · 项目 / 标段 / 文件管理 · 清标评分代码复算 · 导出 Excel</span></div>
+      </div>
+    </div>
+
+    <!-- 场景 D：应用与 Agent -->
+    <div class="scene scene-flip reveal">
+      <div class="scene-copy">
+        <div class="scene-tag"><span>D</span>应用与多 Agent</div>
+        <h3>拼一个应用给部门用，<br>或者让多个 Agent 一起干。</h3>
+        <p>标准问答、单工作流、Agent、多 Agent、本地工作区、Claw 沙箱——六种模式覆盖从「一个框加一份提示词」到「主控委派子 Agent 并行扇出」的全部形态。版本化发布，每次运行可回放。</p>
+        <ul class="ticks">
+          <li>子 Agent 委派 + <code>parallel_sub_agents</code> 并行扇出</li>
+          <li>Agent 与 Workflow 双向互调，带深度与循环保护</li>
+          <li>应用、工作流、Agent、知识库、技能、工具统一资源目录</li>
+        </ul>
+      </div>
+      <div class="scene-media">
+        <figure class="shot" data-zoom data-caption="应用开发：六种应用模式，发布前预览、发布后版本固定">
+          <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">应用开发</span></div>
+          <img src="assets/img/apps.webp" width="2000" height="1250" alt="SuperWork 应用开发列表" loading="lazy">
+        </figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 04 治理 ============ -->
+<section class="section section-alt" id="governance">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">04 / 企业治理</div>
+      <h2>放开用，不失控。</h2>
+      <p class="lead">AI 进企业卡住的往往不是模型，而是「出了事谁负责」。SuperWork 把权限、审批、审计、内容安全、配额和隔离执行做成平台底座，管理员才敢把使用权发下去。</p>
+    </div>
+
+    <div class="gov-grid">
+      <article class="card gov reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-users"/></svg></div>
+        <h3>多租户与三级权限</h3>
+        <p>租户 / 用户 / 空间 / 成员模型；空间四级角色 admin / editor / member / viewer；数据集带密级与可见范围，按部门、角色、用户授权，数据权限由服务端计算。</p>
+      </article>
+      <article class="card gov reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-check-shield"/></svg></div>
+        <h3>写操作强制审批</h3>
+        <p>审批策略 always / risk_based / never 三档。运行到写操作先挂起，人点了同意才继续；支持批量审批、超时升级、批准后幂等恢复，不重复执行。</p>
+      </article>
+      <article class="card gov reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-chain"/></svg></div>
+        <h3>可校验的审计日志</h3>
+        <p>审计只追加，数据库触发器禁改禁删；每个租户一条哈希链（evidence_hash / prev_hash），<code>/audit/verify</code> 一键做完整性校验，可导出 CSV / JSON。</p>
+      </article>
+      <article class="card gov reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-gateway"/></svg></div>
+        <h3>模型网关</h3>
+        <p>一个网关接多家 provider，OpenAI 兼容 chat / embedding / rerank / 多模态；密钥以 AES-256-GCM 加密存库；既能接云端 API，也能指向本地 vLLM。</p>
+      </article>
+      <article class="card gov reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-lock"/></svg></div>
+        <h3>内容安全与配额</h3>
+        <p>租户敏感词库，block / mask / audit 三档，输入输出双向生效；用量账本、配额策略、告警、限频与 Prometheus <code>/metrics</code>。</p>
+      </article>
+      <article class="card gov reveal">
+        <div class="card-ico"><svg aria-hidden="true"><use href="#i-box"/></svg></div>
+        <h3>隔离的代码执行</h3>
+        <p><code>code-sandboxd</code> 只在内网可达、无外网、只读根文件系统、非 root 运行，限制 512MB / 1 CPU / 64 pids；每次执行都进审计。</p>
+      </article>
+    </div>
+
+    <div class="gov-shots">
+      <figure class="shot reveal" data-zoom data-caption="权限管理：用户、角色、空间成员与密码重置">
+        <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">权限管理</span></div>
+        <img src="assets/img/permissions.webp" width="2000" height="1250" alt="SuperWork 权限管理页面" loading="lazy">
+      </figure>
+      <figure class="shot reveal" data-zoom data-caption="操作日志：每条操作带证据哈希，可校验哈希链、导出审计报表">
+        <div class="shot-bar"><span class="dots"><i></i><i></i><i></i></span><span class="shot-url">操作日志 · 哈希链审计</span></div>
+        <img src="assets/img/audit.webp" width="2000" height="1250" alt="SuperWork 操作日志页面" loading="lazy">
+      </figure>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 05 架构 ============ -->
+<section class="section" id="architecture">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">05 / 系统架构</div>
+      <h2>一个二进制，装下整套系统。</h2>
+      <p class="lead">控制面是一个内嵌 React 控制台的 Go 服务；文档解析交给 Python 引擎；状态落在 PostgreSQL + pgvector、Valkey 与 S3 兼容对象存储；插件和代码沙箱各自隔离运行。</p>
+    </div>
+
+    <div class="diagram-wrap reveal">
+      <div class="diagram-scroll">
+        <svg class="diagram" viewBox="0 0 1100 560" role="img" aria-label="SuperWork 架构图：浏览器访问 Go 单体 superwork，下连文档引擎、PostgreSQL、Valkey、SeaweedFS，以及可选插件守护进程、代码沙箱和 vLLM">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1l7 4-7 4" fill="none" stroke="#7f9fd2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+            <style>
+              .dt{font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;fill:#12151b}
+              .dm{font-family:"Cascadia Code","SFMono-Regular",Consolas,monospace;fill:#6c7482}
+              .dtb{font-size:16px;font-weight:650;letter-spacing:.1px}
+              .dts{font-size:12.5px;fill:#5b6270}
+              .dchip{font-family:"Cascadia Code","SFMono-Regular",Consolas,monospace;font-size:11px;fill:#2f4f86}
+              .dbox{fill:#ffffff;stroke:#d9d6cf;stroke-width:1.2}
+              .dbox-opt{fill:#faf9f6;stroke:#cfccc4;stroke-width:1.2;stroke-dasharray:5 5}
+            </style>
+          </defs>
+
+          <!-- Browser -->
+          <rect x="420" y="14" width="260" height="50" rx="12" class="dbox"/>
+          <text x="550" y="36" text-anchor="middle" class="dt dtb" font-size="14.5">浏览器 · 员工 / 管理员</text>
+          <text x="550" y="52" text-anchor="middle" class="dm" font-size="11">Chrome · Edge · Safari</text>
+          <line x1="550" y1="64" x2="550" y2="96" stroke="#9fb9e2" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <text x="562" y="86" class="dm" font-size="10.5">HTTPS · SSE</text>
+
+          <!-- Core -->
+          <rect x="120" y="100" width="860" height="150" rx="18" fill="#f1f6ff" stroke="#bcd6fb" stroke-width="1.4"/>
+          <text x="150" y="134" class="dt dtb">superwork · Go 单体（内嵌 React 控制台）</text>
+          <text x="950" y="134" text-anchor="end" class="dm" font-size="11.5">v1.0.0 · Apache-2.0</text>
+          <text x="150" y="158" class="dm" font-size="11.5">:8080  API + 内嵌 Web + SSE        :9090  /healthz · /readyz · /metrics</text>
+          <!-- chips -->
+          <g>
+            <rect x="150" y="176" width="72" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="186" y="194" text-anchor="middle" class="dchip">identity</text>
+            <rect x="228" y="176" width="66" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="261" y="194" text-anchor="middle" class="dchip">authz</text>
+            <rect x="300" y="176" width="82" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="341" y="194" text-anchor="middle" class="dchip">workflow</text>
+            <rect x="388" y="176" width="62" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="419" y="194" text-anchor="middle" class="dchip">agent</text>
+            <rect x="456" y="176" width="92" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="502" y="194" text-anchor="middle" class="dchip">toolcenter</text>
+            <rect x="554" y="176" width="76" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="592" y="194" text-anchor="middle" class="dchip">approval</text>
+            <rect x="636" y="176" width="82" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="677" y="194" text-anchor="middle" class="dchip">knowledge</text>
+            <rect x="724" y="176" width="62" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="755" y="194" text-anchor="middle" class="dchip">audit</text>
+            <rect x="792" y="176" width="62" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="823" y="194" text-anchor="middle" class="dchip">quota</text>
+            <rect x="860" y="176" width="90" height="28" rx="7" fill="#e9f2ff" stroke="#c7dbfb" stroke-width="1"/><text x="905" y="194" text-anchor="middle" class="dchip">modelgw</text>
+          </g>
+          <text x="150" y="228" class="dm" font-size="11">契约优先：pkg/contracts JSON Schema v1 · 6 个 SPI 扩展点 · 插件网关 /rt/&lt;key&gt;/…</text>
+
+          <!-- connectors -->
+          <line x1="202" y1="250" x2="202" y2="330" stroke="#9fb9e2" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <text x="210" y="296" class="dm" font-size="10.5">:8000</text>
+          <line x1="467" y1="250" x2="467" y2="330" stroke="#9fb9e2" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <line x1="694" y1="250" x2="694" y2="330" stroke="#9fb9e2" stroke-width="1.6" marker-end="url(#arrow)"/>
+          <line x1="906" y1="250" x2="906" y2="330" stroke="#9fb9e2" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+          <!-- row 3: infra -->
+          <rect x="85" y="336" width="235" height="112" rx="14" class="dbox"/>
+          <text x="105" y="366" class="dt dtb">docengine</text>
+          <text x="300" y="366" text-anchor="end" class="dm" font-size="10.5">Python FastAPI</text>
+          <text x="105" y="390" class="dts">文档解析 / 渲染 / 可选 OCR</text>
+          <text x="105" y="410" class="dts">PDF · DOCX · XLSX · PPTX</text>
+          <text x="105" y="430" class="dts">输出 docx / pptx / xlsx / 公文</text>
+
+          <rect x="342" y="336" width="250" height="112" rx="14" class="dbox"/>
+          <text x="362" y="366" class="dt dtb">PostgreSQL 16</text>
+          <text x="572" y="366" text-anchor="end" class="dm" font-size="10.5">+ pgvector</text>
+          <text x="362" y="390" class="dts">唯一数据源</text>
+          <text x="362" y="410" class="dts">向量检索 HNSW + 中文全文</text>
+          <text x="362" y="430" class="dts">业务表 · 审计链 · 租户隔离</text>
+
+          <rect x="614" y="336" width="160" height="112" rx="14" class="dbox"/>
+          <text x="634" y="366" class="dt dtb">Valkey 8</text>
+          <text x="634" y="390" class="dts">缓存 / 限流</text>
+          <text x="634" y="410" class="dts">会话与队列</text>
+
+          <rect x="796" y="336" width="220" height="112" rx="14" class="dbox"/>
+          <text x="816" y="366" class="dt dtb">SeaweedFS</text>
+          <text x="996" y="366" text-anchor="end" class="dm" font-size="10.5">S3 兼容</text>
+          <text x="816" y="390" class="dts">对象存储</text>
+          <text x="816" y="410" class="dts">附件 · 产物 · 档案</text>
+
+          <!-- row 4 optional -->
+          <text x="85" y="490" class="dm" font-size="10.5">可选 / 扩展</text>
+          <rect x="160" y="462" width="280" height="70" rx="12" class="dbox-opt"/>
+          <text x="178" y="490" class="dt dtb" font-size="13.5">plugin-daemon</text>
+          <text x="178" y="512" class="dts">.swpkg 安装 / 启停 / 路由 · 隔离进程</text>
+
+          <rect x="455" y="462" width="280" height="70" rx="12" class="dbox-opt"/>
+          <text x="473" y="490" class="dt dtb" font-size="13.5">code-sandboxd</text>
+          <text x="473" y="512" class="dts">--profile code · 无外网 / 只读根 / 非 root</text>
+
+          <rect x="750" y="462" width="266" height="70" rx="12" class="dbox-opt"/>
+          <text x="768" y="490" class="dt dtb" font-size="13.5">vLLM</text>
+          <text x="768" y="512" class="dts">--profile model · 本地模型，OpenAI 兼容</text>
+        </svg>
+      </div>
+    </div>
+
+    <div class="stack-row reveal" aria-label="技术栈">
+      <span>Go 1.25</span><span>Gin</span><span>pgx</span><span>goose</span><span>React 19</span><span>Vite</span><span>Tailwind</span><span>XYFlow</span><span>Python FastAPI</span><span>PostgreSQL 16 + pgvector</span><span>Valkey 8</span><span>SeaweedFS</span><span>Docker Compose</span>
+    </div>
+
+    <div class="arch-facts">
+      <div class="card af reveal"><b>契约优先</b><p><code>pkg/contracts</code> 定义 callable / run / event / authz / pack 的 JSON Schema v1，内核只认契约，能力靠扩展。</p></div>
+      <div class="card af reveal"><b>6 个 SPI 扩展点</b><p>模型、存储、工具、知识、沙箱、插件——按接口替换，不改内核代码。</p></div>
+      <div class="card af reveal"><b>代码优先插件</b><p>插件 = 签名包 + 后端进程 + 前端目录 + 十行 <code>plugin.yaml</code>，业务全在代码里，装完即用。</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 06 部署 ============ -->
+<section class="section section-alt" id="deploy">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">06 / 快速开始</div>
+      <h2>三条命令，<br>在你自己的机房里跑起来。</h2>
+      <p class="lead">不需要先买云服务、也不需要把数据发给谁。一台 4 核 7GB 的机器，装好 Docker，剩下的交给脚本。</p>
+    </div>
+
+    <div class="deploy-grid">
+      <div class="terminal reveal">
+        <div class="term-bar">
+          <span class="dots"><i></i><i></i><i></i></span>
+          <span class="term-title">bash · 快速开始</span>
+          <button class="copy-btn" type="button" data-copy="#deploy-code" title="复制命令"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg><span>复制</span></button>
+        </div>
+<pre id="deploy-code"><code><span class="c"># 1. 环境检查：Docker 29+ · compose v2 · 4 核 / 7GB 内存 / 20GB 磁盘</span>
+<span class="p">$</span> bash distro/scripts/preflight.sh
+
+<span class="c"># 2. 构建并启动 core profile（自动生成随机密钥写入 .env）</span>
+<span class="p">$</span> bash distro/scripts/install.sh
+
+<span class="c"># 3. 健康检查</span>
+<span class="p">$</span> bash distro/scripts/health.sh
+
+<span class="c"># 4. 端到端验收：127 项断言，含 kill -9 故障恢复</span>
+<span class="p">$</span> bash e2e/run_e2e.sh</code></pre>
+      </div>
+
+      <div class="deploy-facts reveal">
+        <div class="df">
+          <span class="df-k">控制台</span>
+          <span class="df-v"><code>http://127.0.0.1:8080</code></span>
+        </div>
+        <div class="df">
+          <span class="df-k">初始管理员</span>
+          <span class="df-v"><code>admin@superwork.local</code><br><code>Admin@12345</code><em>首次登录后请立即修改</em></span>
+        </div>
+        <div class="df">
+          <span class="df-k">模型</span>
+          <span class="df-v">控制台「模型」页配置，指向任意 OpenAI 兼容服务或本地 vLLM；纯离线测试可用内置 mock provider。</span>
+        </div>
+        <div class="df">
+          <span class="df-k">可选组件</span>
+          <span class="df-v"><code>--profile code</code> 隔离代码沙箱　<code>--profile model</code> vLLM</span>
+        </div>
+        <div class="df">
+          <span class="df-k">本地开发</span>
+          <span class="df-v"><code>go test ./...</code>　<code>make build &amp;&amp; make web-build</code>　前端 <code>cd web &amp;&amp; npm run dev</code></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 07 开源 ============ -->
+<section class="section opensource" id="opensource">
+  <div class="wrap">
+    <div class="os-panel reveal">
+      <div class="eyebrow">07 / 开源承诺</div>
+      <h2>Apache-2.0。没有商业版，<br>没有付费墙，没有功能阉割。</h2>
+      <p>全部内核能力、官方插件和部署脚本都在这一个仓库里，任何人都可以免费使用、修改和分发，包括商业用途。</p>
+      <div class="os-actions">
+        <a class="btn btn-primary btn-lg" href="https://github.com/DionysusLabs-AI/superwork" target="_blank" rel="noopener"><svg class="ico" aria-hidden="true"><use href="#i-github"/></svg>DionysusLabs-AI / superwork</a>
+        <a class="btn btn-ghost btn-lg" href="https://github.com/DionysusLabs-AI/superwork/blob/master/docs/adr/README.md" target="_blank" rel="noopener">架构决策记录 ADR<svg class="ico" aria-hidden="true"><use href="#i-external"/></svg></a>
+      </div>
+      <div class="doc-links">
+        <a href="https://github.com/DionysusLabs-AI/superwork/blob/master/docs/01-%E4%BA%A7%E5%93%81%E6%96%B9%E6%A1%88.md" target="_blank" rel="noopener">产品方案</a>
+        <a href="https://github.com/DionysusLabs-AI/superwork/blob/master/docs/02-%E6%8A%80%E6%9C%AF%E6%96%B9%E6%A1%88.md" target="_blank" rel="noopener">技术方案</a>
+        <a href="https://github.com/DionysusLabs-AI/superwork/blob/master/docs/03-%E7%95%8C%E9%9D%A2%E5%88%86%E5%B1%82%E4%B8%8E%E4%BB%A3%E7%A0%81%E6%89%A7%E8%A1%8C%E8%83%BD%E5%8A%9B%E6%96%B9%E6%A1%88.md" target="_blank" rel="noopener">界面分层与代码执行</a>
+        <a href="https://github.com/DionysusLabs-AI/superwork/blob/master/docs/adr/README.md" target="_blank" rel="noopener">架构决策记录 ADR</a>
+        <a href="https://github.com/DionysusLabs-AI/superwork/blob/master/README.md" target="_blank" rel="noopener">README</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 08 联系 ============ -->
+<section class="section contact" id="contact">
+  <div class="wrap">
+    <div class="contact-main reveal">
+      <div class="eyebrow">08 / 联系与交流</div>
+      <h2>想聊合作，<br>或者一起把它做厚？</h2>
+      <p class="lead">企业落地、定制开发、插件共建，或者发现问题想反馈——都可以直接发邮件给我。也欢迎在这些地方找到我。</p>
+      <a class="mail-card" href="mailto:dionysuslabs.ai@gmail.com" id="contact-email" aria-label="发送邮件至 dionysuslabs.ai@gmail.com">
+        <span class="mail-ico" aria-hidden="true"><svg><use href="#i-mail"/></svg></span>
+        <span class="mail-text"><em>邮件 · 合作与交流</em><b>dionysuslabs.ai@gmail.com</b></span>
+        <span class="mail-go" aria-hidden="true"><svg><use href="#i-arrow-right"/></svg></span>
+      </a>
+      <div class="social-list">
+        <a class="social-item" href="https://github.com/DionysusLabs-AI" target="_blank" rel="noopener">
+          <span class="si-ico" aria-hidden="true"><svg><use href="#i-github"/></svg></span>
+          <span class="si-text"><b>GitHub</b><em>@DionysusLabs-AI</em></span>
+          <svg class="si-ext" aria-hidden="true"><use href="#i-external"/></svg>
+        </a>
+        <button type="button" class="social-item qr-item" data-zoom data-full="assets/img/contact-xhs.webp" data-caption="小红书名片：酒神实验室 NewLovebook —— 点击图片可再放大扫码，或在小红书搜索 NewLovebook">
+          <span class="si-qr" aria-hidden="true"><img src="assets/img/contact-xhs-thumb.webp" width="200" height="200" alt="" loading="lazy"></span>
+          <span class="si-text"><b>小红书</b><em>NewLovebook</em></span>
+          <span class="si-hint">点击看名片</span>
+        </button>
+        <button type="button" class="social-item qr-item" data-zoom data-full="assets/img/contact-wechat.webp" data-caption="微信名片：酒神实验室 —— 点击图片可再放大，打开微信扫一扫添加">
+          <span class="si-qr" aria-hidden="true"><img src="assets/img/contact-wechat-thumb.webp" width="200" height="200" alt="" loading="lazy"></span>
+          <span class="si-text"><b>微信</b><em>扫码添加</em></span>
+          <span class="si-hint">点击看名片</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 128 128" fill="none"><rect width="128" height="128" rx="31" fill="#1f6feb"/><path fill="#ffffff" d="M 13.52 88.50 L 35.46 88.50 A 14.45 14.45 0 0 0 35.46 59.60 L 27.97 59.60 A 5.65 5.65 0 0 1 27.97 48.30 L 45.85 48.30 A 5.65 5.65 0 0 1 51.27 52.35 L 61.94 88.50 L 71.11 88.50 L 80.98 55.05 L 90.85 88.50 L 100.02 88.50 L 114.48 39.50 L 105.30 39.50 L 95.43 72.95 L 85.57 39.50 L 76.39 39.50 L 66.52 72.95 L 59.71 49.86 A 14.45 14.45 0 0 0 45.85 39.50 L 27.97 39.50 A 14.45 14.45 0 0 0 27.97 68.40 L 35.46 68.40 A 5.65 5.65 0 0 1 35.46 79.70 L 13.52 79.70 Z"/></svg>
+      </span>
+      <div><b>SuperWork 超级工坊</b><span>开源、可自托管的企业级 Agent 平台</span></div>
+    </div>
+    <nav class="footer-links" aria-label="页脚导航">
+      <a href="https://github.com/DionysusLabs-AI/superwork" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/DionysusLabs-AI/superwork/blob/master/README.md" target="_blank" rel="noopener">文档</a>
+      <a href="/plugins/">插件市场</a>
+      <a href="https://github.com/DionysusLabs-AI/superwork/blob/master/SECURITY.md" target="_blank" rel="noopener">安全披露</a>
+      <a href="/studio/">更多作品</a>
+      <a href="mailto:dionysuslabs.ai@gmail.com">邮件联系</a>
+    </nav>
+  </div>
+  <div class="wrap footer-legal">
+    <span>© 2026 酒神实验室 · <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">鄂ICP备2026055583号-1</a></span>
+    <span>Apache-2.0 License · SuperWork 名称与 Logo 遵循 TRADEMARK.md</span>
+  </div>
+</footer>
+
+<!-- 图片灯箱 -->
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="查看截图" hidden>
+  <button class="lb-close" type="button" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+  <figure class="lb-figure">
+    <img id="lb-img" alt="">
+    <figcaption id="lb-cap"></figcaption>
+  </figure>
+</div>
+
+<script src="main.js" defer></script>
+</body>
+</html>
