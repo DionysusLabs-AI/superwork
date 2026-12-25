@@ -127,6 +127,7 @@ p code, li code, .df-v code, .af code { white-space: normal; overflow-wrap: anyw
   width: 30px;
   height: 30px;
   flex: none;
+  background: transparent;
   box-shadow: 0 1px 2px rgba(16, 24, 40, .18);
 }
 .brand-mark svg { display: block; width: 100%; height: 100%; }

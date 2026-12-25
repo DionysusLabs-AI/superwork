@@ -48,7 +48,7 @@ code {
 .mk-top { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--line); }
 .mk-top-in { display: flex; align-items: center; gap: 24px; height: 64px; }
 .mk-brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); }
-.mk-mark { width: 34px; height: 34px; flex: none; display: block; }
+.mk-mark { width: 34px; height: 34px; flex: none; display: block; background: transparent; }
 .mk-mark svg { display: block; width: 100%; height: 100%; }
 .mk-brand-t { display: flex; flex-direction: column; line-height: 1.2; }
 .mk-brand-t b { font-size: 15px; font-weight: 800; }
