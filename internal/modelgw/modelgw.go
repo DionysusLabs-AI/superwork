@@ -1,6 +1,7 @@
 package modelgw
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -130,8 +132,43 @@ type rateWindow struct {
 	count  int
 }
 
+// newOutboundHTTPClient prefers IPv4 when the host resolves to both A and AAAA records.
+// Some container runtimes have broken IPv6 egress; the default Go dialer can stall on it.
+func newOutboundHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err == nil && net.ParseIP(host) == nil {
+				if ips, lerr := net.DefaultResolver.LookupIPAddr(ctx, host); lerr == nil {
+					var lastErr error
+					for _, ip := range ips {
+						if ip.IP.To4() == nil {
+							continue
+						}
+						conn, derr := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(ip.IP.String(), port))
+						if derr == nil {
+							return conn, nil
+						}
+						lastErr = derr
+					}
+					if lastErr != nil {
+						return nil, lastErr
+					}
+				}
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+		TLSHandshakeTimeout: 15 * time.Second,
+		MaxIdleConns:        100,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	return &http.Client{Timeout: timeout, Transport: tr}
+}
+
 func New(st *store.Store, cred *credential.Service) *Service {
-	return &Service{st: st, cred: cred, hc: &http.Client{Timeout: 120 * time.Second}, rates: map[uuid.UUID]*rateWindow{}}
+	return &Service{st: st, cred: cred, hc: newOutboundHTTPClient(120 * time.Second), rates: map[uuid.UUID]*rateWindow{}}
 }
 
 func (s *Service) CreateProvider(ctx context.Context, tenantID uuid.UUID, in ProviderInput) (*Provider, error) {
@@ -288,6 +325,20 @@ func (s *Service) ResolveChat(ctx context.Context, tenantID uuid.UUID, key strin
 	return s.resolve(ctx, tenantID, "chat", key)
 }
 
+// ResolveMultimodal resolves a multimodal provider (image / audio / video understanding).
+func (s *Service) ResolveMultimodal(ctx context.Context, tenantID uuid.UUID, key string) (*Provider, error) {
+	return s.resolve(ctx, tenantID, "multimodal", key)
+}
+
+// ChatMultimodal invokes a configured multimodal (OpenAI-compatible) provider.
+func (s *Service) ChatMultimodal(ctx context.Context, tenantID uuid.UUID, key string, req ChatRequest) (*ChatResponse, error) {
+	p, err := s.ResolveMultimodal(ctx, tenantID, key)
+	if err != nil {
+		return nil, err
+	}
+	return s.ChatWithProvider(ctx, p, req)
+}
+
 func (s *Service) ResolveEmbedding(ctx context.Context, tenantID uuid.UUID, key string) (*Provider, error) {
 	return s.resolve(ctx, tenantID, "embedding", key)
 }
@@ -366,45 +417,11 @@ func (s *Service) ChatWithProvider(ctx context.Context, p *Provider, req ChatReq
 		return nil, err
 	}
 	// Input content safety: block/mask according to tenant word list.
-	if s.safety != nil {
-		safeMsgs := make([]Message, len(req.Messages))
-		copy(safeMsgs, req.Messages)
-		for i := range safeMsgs {
-			if safeMsgs[i].Role == "tool" {
-				continue // tool output treated as untrusted data, filtered separately by caller if needed
-			}
-			switch c := safeMsgs[i].Content.(type) {
-			case string:
-				out, err := s.safety.Check(ctx, p.TenantID, c)
-				if err != nil {
-					return nil, err
-				}
-				safeMsgs[i].Content = out
-			case []any:
-				cp := make([]any, len(c))
-				for j, part := range c {
-					if m, ok := part.(map[string]any); ok {
-						if t, ok := m["text"].(string); ok {
-							out, err := s.safety.Check(ctx, p.TenantID, t)
-							if err != nil {
-								return nil, err
-							}
-							nm := map[string]any{}
-							for k, v := range m {
-								nm[k] = v
-							}
-							nm["text"] = out
-							cp[j] = nm
-							continue
-						}
-					}
-					cp[j] = part
-				}
-				safeMsgs[i].Content = cp
-			}
-		}
-		req.Messages = safeMsgs
+	msgs, err := s.sanitizeInput(ctx, p.TenantID, req.Messages)
+	if err != nil {
+		return nil, err
 	}
+	req.Messages = msgs
 	resp, err := s.chatRaw(ctx, p, req)
 	if err != nil {
 		return nil, err
@@ -417,6 +434,334 @@ func (s *Service) ChatWithProvider(ctx context.Context, p *Provider, req ChatReq
 		resp.Content = out
 	}
 	return resp, nil
+}
+
+// sanitizeInput applies tenant content-safety rules to non-tool messages before a model call.
+func (s *Service) sanitizeInput(ctx context.Context, tenantID uuid.UUID, msgs []Message) ([]Message, error) {
+	if s.safety == nil {
+		return msgs, nil
+	}
+	safeMsgs := make([]Message, len(msgs))
+	copy(safeMsgs, msgs)
+	for i := range safeMsgs {
+		if safeMsgs[i].Role == "tool" {
+			continue // tool output treated as untrusted data, filtered separately by caller if needed
+		}
+		switch c := safeMsgs[i].Content.(type) {
+		case string:
+			out, err := s.safety.Check(ctx, tenantID, c)
+			if err != nil {
+				return nil, err
+			}
+			safeMsgs[i].Content = out
+		case []any:
+			cp := make([]any, len(c))
+			for j, part := range c {
+				if m, ok := part.(map[string]any); ok {
+					if t, ok := m["text"].(string); ok {
+						out, err := s.safety.Check(ctx, tenantID, t)
+						if err != nil {
+							return nil, err
+						}
+						nm := map[string]any{}
+						for k, v := range m {
+							nm[k] = v
+						}
+						nm["text"] = out
+						cp[j] = nm
+						continue
+					}
+				}
+				cp[j] = part
+			}
+			safeMsgs[i].Content = cp
+		}
+	}
+	return safeMsgs, nil
+}
+
+// StreamHandler receives incremental assistant text as it is generated.
+type StreamHandler func(delta string)
+
+// ChatStream invokes a chat provider with server-sent-event streaming and forwards text deltas.
+// Tool calls are reassembled from streamed fragments and returned on the final response.
+// Mock providers emit the full answer in small chunks so streaming can be exercised offline.
+func (s *Service) ChatStream(ctx context.Context, tenantID uuid.UUID, key string, req ChatRequest, onDelta StreamHandler) (*ChatResponse, error) {
+	p, err := s.ResolveChat(ctx, tenantID, key)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkRate(ctx, p); err != nil {
+		return nil, err
+	}
+	msgs, err := s.sanitizeInput(ctx, p.TenantID, req.Messages)
+	if err != nil {
+		return nil, err
+	}
+	req.Messages = msgs
+	var resp *ChatResponse
+	if p.Kind == "mock" {
+		resp, err = mockChat(p, req)
+		if err != nil {
+			return nil, err
+		}
+		if onDelta != nil && resp.Content != "" {
+			r := []rune(resp.Content)
+			for i := 0; i < len(r); i += 12 {
+				j := i + 12
+				if j > len(r) {
+					j = len(r)
+				}
+				onDelta(string(r[i:j]))
+			}
+		}
+	} else {
+		started := false
+		wrapped := func(d string) {
+			if d != "" {
+				started = true
+			}
+			if onDelta != nil {
+				onDelta(d)
+			}
+		}
+		for attempt := 0; attempt < 2; attempt++ {
+			resp, err = s.chatRawStream(ctx, p, req, wrapped)
+			if err == nil {
+				break
+			}
+			// Retry once when the upstream stalled before producing any text (e.g. provider
+			// congestion), so a transient hang does not fail the whole run.
+			if ctx.Err() != nil || started || attempt == 1 {
+				return nil, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, err
+			case <-time.After(600 * time.Millisecond):
+			}
+		}
+	}
+	if s.safety != nil && resp != nil {
+		out, serr := s.safety.Check(ctx, p.TenantID, resp.Content)
+		if serr != nil {
+			return nil, serr
+		}
+		resp.Content = out
+	}
+	return resp, nil
+}
+
+// chatRawStream calls an OpenAI-compatible /chat/completions with stream=true and consumes SSE.
+func (s *Service) chatRawStream(ctx context.Context, p *Provider, req ChatRequest, onDelta StreamHandler) (*ChatResponse, error) {
+	if len(req.Tools) > 0 {
+		if tc, ok := p.Features["tool_calling"].(bool); ok && !tc {
+			return nil, apperr.New(apperr.CodeModelToolUnsupport, "该模型不支持 tool calling")
+		}
+	}
+	do := func(includeUsage bool) (*http.Response, error) {
+		body := map[string]any{"model": p.Model, "messages": req.Messages, "stream": true}
+		if includeUsage {
+			body["stream_options"] = map[string]any{"include_usage": true}
+		}
+		if len(req.Tools) > 0 {
+			body["tools"] = req.Tools
+			body["tool_choice"] = "auto"
+		}
+		if req.ResponseFormat != nil {
+			body["response_format"] = req.ResponseFormat
+		}
+		if req.Temperature != nil {
+			body["temperature"] = *req.Temperature
+		}
+		if req.MaxTokens > 0 {
+			body["max_tokens"] = req.MaxTokens
+		}
+		b, _ := json.Marshal(body)
+		url := strings.TrimRight(p.BaseURL, "/")
+		if strings.HasSuffix(url, "/v1") {
+			url += "/chat/completions"
+		} else {
+			url += "/v1/chat/completions"
+		}
+		hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		hreq.Header.Set("Content-Type", "application/json")
+		hreq.Header.Set("Accept", "text/event-stream")
+		if k := s.apiKey(p); k != "" {
+			hreq.Header.Set("Authorization", "Bearer "+k)
+		}
+		timeout := 120 * time.Second
+		if v, ok := p.Limits["timeout_ms"].(float64); ok && v > 0 {
+			timeout = time.Duration(v) * time.Millisecond
+		}
+		client := newOutboundHTTPClient(timeout)
+		return client.Do(hreq)
+	}
+	resp, err := do(true)
+	if err != nil {
+		return nil, apperr.New(apperr.CodeModelUnavailable, "模型服务不可达: "+err.Error()).Retry()
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status == 400 || status == 422 {
+			// Some OpenAI-compatible gateways reject stream_options; retry once without it.
+			resp2, err2 := do(false)
+			if err2 != nil {
+				return nil, apperr.New(apperr.CodeModelUnavailable, "模型服务不可达: "+err2.Error()).Retry()
+			}
+			if resp2.StatusCode >= 300 {
+				raw2, _ := io.ReadAll(io.LimitReader(resp2.Body, 8<<10))
+				resp2.Body.Close()
+				return nil, apperr.New(apperr.CodeModelUnavailable, fmt.Sprintf("模型服务返回 %d: %s", resp2.StatusCode, truncate(string(raw2), 300))).Retry()
+			}
+			resp = resp2
+		} else if status == 429 {
+			return nil, apperr.New(apperr.CodeModelRateLimit, "模型服务端限频").Retry()
+		} else {
+			return nil, apperr.New(apperr.CodeModelUnavailable, fmt.Sprintf("模型服务返回 %d: %s", status, truncate(string(raw), 300))).Retry()
+		}
+	}
+	defer resp.Body.Close()
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); ct != "" && !strings.Contains(ct, "event-stream") {
+		// Provider ignored stream=true and returned a regular JSON completion.
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		var parsed struct {
+			Model   string `json:"model"`
+			Choices []struct {
+				Message struct {
+					Role      string     `json:"role"`
+					Content   string     `json:"content"`
+					ToolCalls []ToolCall `json:"tool_calls"`
+				} `json:"message"`
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+			Usage Usage `json:"usage"`
+		}
+		if uerr := json.Unmarshal(raw, &parsed); uerr != nil || len(parsed.Choices) == 0 {
+			return nil, apperr.New(apperr.CodeModelUnavailable, "模型响应无法解析")
+		}
+		m := parsed.Choices[0].Message
+		out := &ChatResponse{ProviderID: p.ID, Model: parsed.Model, Content: m.Content, ToolCalls: m.ToolCalls, Usage: parsed.Usage, FinishReason: parsed.Choices[0].FinishReason}
+		if out.Model == "" {
+			out.Model = p.Model
+		}
+		for i := range out.ToolCalls {
+			if out.ToolCalls[i].Type == "" {
+				out.ToolCalls[i].Type = "function"
+			}
+		}
+		if onDelta != nil && out.Content != "" {
+			onDelta(out.Content)
+		}
+		return out, nil
+	}
+	return s.consumeChatStream(p, resp.Body, onDelta)
+}
+
+func (s *Service) consumeChatStream(p *Provider, body io.Reader, onDelta StreamHandler) (*ChatResponse, error) {
+	out := &ChatResponse{ProviderID: p.ID, Model: p.Model}
+	var content strings.Builder
+	type tcAcc struct {
+		id, typ, name string
+		args          strings.Builder
+	}
+	tcs := map[int]*tcAcc{}
+	var order []int
+	sc := bufio.NewScanner(body)
+	sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Model   string `json:"model"`
+			Choices []struct {
+				Delta struct {
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+			Usage *Usage `json:"usage"`
+		}
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			continue
+		}
+		if chunk.Model != "" {
+			out.Model = chunk.Model
+		}
+		if chunk.Usage != nil {
+			out.Usage = *chunk.Usage
+		}
+		for _, ch := range chunk.Choices {
+			if ch.Delta.Content != "" {
+				content.WriteString(ch.Delta.Content)
+				if onDelta != nil {
+					onDelta(ch.Delta.Content)
+				}
+			}
+			for _, d := range ch.Delta.ToolCalls {
+				acc := tcs[d.Index]
+				if acc == nil {
+					acc = &tcAcc{}
+					tcs[d.Index] = acc
+					order = append(order, d.Index)
+				}
+				if d.ID != "" {
+					acc.id = d.ID
+				}
+				if d.Type != "" {
+					acc.typ = d.Type
+				}
+				if d.Function.Name != "" {
+					acc.name += d.Function.Name
+				}
+				acc.args.WriteString(d.Function.Arguments)
+			}
+			if ch.FinishReason != "" {
+				out.FinishReason = ch.FinishReason
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, apperr.New(apperr.CodeModelUnavailable, "模型流式响应中断: "+err.Error()).Retry()
+	}
+	out.Content = content.String()
+	for _, idx := range order {
+		acc := tcs[idx]
+		tc := ToolCall{ID: acc.id, Type: acc.typ}
+		if tc.Type == "" {
+			tc.Type = "function"
+		}
+		if tc.ID == "" {
+			tc.ID = fmt.Sprintf("call_%d", idx)
+		}
+		tc.Function.Name = acc.name
+		tc.Function.Arguments = acc.args.String()
+		out.ToolCalls = append(out.ToolCalls, tc)
+	}
+	if out.Model == "" {
+		out.Model = p.Model
+	}
+	return out, nil
 }
 
 func (s *Service) chatRaw(ctx context.Context, p *Provider, req ChatRequest) (*ChatResponse, error) {
@@ -449,22 +794,34 @@ func (s *Service) chatRaw(ctx context.Context, p *Provider, req ChatRequest) (*C
 	} else {
 		url += "/v1/chat/completions"
 	}
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
-	if err != nil {
-		return nil, err
-	}
-	hreq.Header.Set("Content-Type", "application/json")
-	if k := s.apiKey(p); k != "" {
-		hreq.Header.Set("Authorization", "Bearer "+k)
-	}
 	timeout := 120 * time.Second
 	if v, ok := p.Limits["timeout_ms"].(float64); ok && v > 0 {
 		timeout = time.Duration(v) * time.Millisecond
 	}
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Do(hreq)
-	if err != nil {
-		return nil, apperr.New(apperr.CodeModelUnavailable, "模型服务不可达: "+err.Error()).Retry()
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		hreq, rerr := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+		if rerr != nil {
+			return nil, rerr
+		}
+		hreq.Header.Set("Content-Type", "application/json")
+		if k := s.apiKey(p); k != "" {
+			hreq.Header.Set("Authorization", "Bearer "+k)
+		}
+		client := newOutboundHTTPClient(timeout)
+		resp, rerr = client.Do(hreq)
+		if rerr == nil {
+			break
+		}
+		if ctx.Err() != nil || attempt == 1 {
+			return nil, apperr.New(apperr.CodeModelUnavailable, "模型服务不可达: "+rerr.Error()).Retry()
+		}
+		// Transient transport/timeout error before response headers: retry once after a short pause.
+		select {
+		case <-ctx.Done():
+			return nil, apperr.New(apperr.CodeModelUnavailable, "模型服务不可达: "+rerr.Error()).Retry()
+		case <-time.After(600 * time.Millisecond):
+		}
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -704,8 +1061,19 @@ func mockChat(p *Provider, req ChatRequest) (*ChatResponse, error) {
 			lastUserIdx = i
 		}
 	}
-	if mm := mockMarkerRe.FindStringSubmatch(lastUser); len(mm) == 2 {
-		payload := strings.TrimSpace(mm[1])
+	if idx := strings.Index(lastUser, "MOCK:"); idx >= 0 {
+		payload := strings.TrimSpace(lastUser[idx+5:])
+		if payload != "" && (payload[0] == '{' || payload[0] == '[') {
+			// 支持跨行 JSON 负载（对象或数组），截取第一个完整 JSON 值
+			if dec := json.NewDecoder(strings.NewReader(payload)); dec != nil {
+				var raw json.RawMessage
+				if derr := dec.Decode(&raw); derr == nil {
+					payload = string(raw)
+				}
+			}
+		} else if nl := strings.IndexByte(payload, '\n'); nl >= 0 {
+			payload = strings.TrimSpace(payload[:nl])
+		}
 		resp.Content = payload
 		resp.FinishReason = "stop"
 		resp.Usage.CompletionTokens = len([]rune(payload))/2 + 2
@@ -730,6 +1098,38 @@ func mockChat(p *Provider, req ChatRequest) (*ChatResponse, error) {
 		}
 	}
 	if len(req.Tools) > 0 {
+		// scripted parallel tool calls: MOCK_TOOLS:tool_a|{"x":1};tool_b|{"x":2}
+		if m := regexp.MustCompile(`MOCK_TOOLS:([^\n]+)`).FindStringSubmatch(lastUser); len(m) >= 2 {
+			var tcs []ToolCall
+			for _, part := range strings.Split(m[1], ";") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				name, args := part, "{}"
+				if i := strings.Index(part, "|"); i >= 0 {
+					name = strings.TrimSpace(part[:i])
+					args = strings.TrimSpace(part[i+1:])
+					if args == "" {
+						args = "{}"
+					}
+				}
+				if _, ok := toolNames[name]; !ok || usedTools[name] {
+					continue
+				}
+				tc := ToolCall{ID: "call_" + hex.EncodeToString(shortHash(name+args))[:10], Type: "function"}
+				tc.Function.Name = name
+				tc.Function.Arguments = args
+				tcs = append(tcs, tc)
+			}
+			if len(tcs) > 0 {
+				resp.ToolCalls = tcs
+				resp.FinishReason = "tool_calls"
+				resp.Usage.CompletionTokens = 8 * len(tcs)
+				resp.Usage.TotalTokens = promptTokens + resp.Usage.CompletionTokens
+				return resp, nil
+			}
+		}
 		// scripted tool call: MOCK_TOOL:tool_name|{"arg":1}
 		if m := regexp.MustCompile(`MOCK_TOOL:([A-Za-z0-9_\-\.]+)\|?(\{.*\})?`).FindStringSubmatch(lastUser); len(m) >= 2 {
 			name := m[1]

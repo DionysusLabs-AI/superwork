@@ -16,6 +16,36 @@ if [ ! -f .env ]; then
   sed -i "s|^MASTER_KEY=.*|MASTER_KEY=${MK}|" .env
   echo "[install] 已生成 distro/compose/.env（含随机 JWT_SECRET / MASTER_KEY）"
 fi
+# 安装包签名密钥（实例）：缺失时自动生成并写入 .env
+if ! grep -qE '^PLUGIN_SIGNING_KEY=.+' .env || ! grep -qE '^PLUGIN_SIGNING_PUBKEY=.+' .env; then
+  KEYOUT=$(bash "$(cd "$(dirname "$0")" && pwd)/gen_plugin_signing_key.sh")
+  K=$(printf '%s\n' "$KEYOUT" | grep '^PLUGIN_SIGNING_KEY=' | cut -d= -f2-)
+  PUB=$(printf '%s\n' "$KEYOUT" | grep '^PLUGIN_SIGNING_PUBKEY=' | cut -d= -f2-)
+  sed -i "s|^PLUGIN_SIGNING_KEY=.*|PLUGIN_SIGNING_KEY=${K}|" .env
+  sed -i "s|^PLUGIN_SIGNING_PUBKEY=.*|PLUGIN_SIGNING_PUBKEY=${PUB}|" .env
+  if ! grep -q '^PLUGIN_SIGNING_KEY=' .env; then printf '\nPLUGIN_SIGNING_KEY=%s\nPLUGIN_SIGNING_PUBKEY=%s\n' "$K" "$PUB" >> .env; fi
+  echo "[install] 已生成安装包签名密钥（实例）：PLUGIN_SIGNING_KEY / PLUGIN_SIGNING_PUBKEY"
+fi
+
+# 安装包签名密钥（市场）：默认把市场签名公钥追加进 PLUGIN_SIGNING_PUBKEY（逗号分隔多公钥），
+# 下载受信的 .swpkg 后即可在控制台直接安装，无需手工配置。PLUGIN_TRUST_MARKET=0 可关闭，
+# 关闭后 daemon 只信任本实例自签的安装包。公钥须与插件市场 market.config.json 的 signing.pubkey 一致。
+MARKET_SIGNING_PUBKEY="VpQPj5n/vdNQHx/xJRA1EAVeCX2Kb+Y99bHyI3HAb3c="
+if ! grep -qE '^PLUGIN_TRUST_MARKET=0([[:space:]]|$)' .env; then
+  CUR_PUB=$( (grep -E '^PLUGIN_SIGNING_PUBKEY=' .env || true) | tail -1 | cut -d= -f2- | tr -d '\r' )
+  case ",${CUR_PUB}," in
+    *",${MARKET_SIGNING_PUBKEY},"*) ;;
+    *)
+      if [ -n "$CUR_PUB" ]; then NEW_PUB="${CUR_PUB},${MARKET_SIGNING_PUBKEY}"; else NEW_PUB="${MARKET_SIGNING_PUBKEY}"; fi
+      if grep -qE '^PLUGIN_SIGNING_PUBKEY=' .env; then
+        sed -i "s|^PLUGIN_SIGNING_PUBKEY=.*|PLUGIN_SIGNING_PUBKEY=${NEW_PUB}|" .env
+      else
+        printf '\nPLUGIN_SIGNING_PUBKEY=%s\n' "$NEW_PUB" >> .env
+      fi
+      echo "[install] 已默认信任 SuperWork 市场签名公钥（PLUGIN_TRUST_MARKET=0 可关闭）"
+      ;;
+  esac
+fi
 
 set -a
 # shellcheck disable=SC1091

@@ -286,43 +286,14 @@ SSE_OUT=$(curl -sS -N --max-time 10 "$API/runs/$SSE_ID/events?after=0" -H "Autho
 assert_contains "$SSE_OUT" "event: run.finished" "SSE 事件流返回 run.finished"
 assert_contains "$SSE_OUT" "id: 1" "SSE 事件带 Last-Event-ID"
 
-echo "== 12. 场景包 Pack 安装 / 升级 / 回滚 / 依赖校验 =="
-PACK_V1='id: pack-demo
-version: 1.0.0
-title: 演示场景包
-requires:
-  core: ">=1.0 <2.0"
-callables:
-  - kind: agent
-    key: pack.demo
-    title: 包内助手
-    description: v1
-    spec:
-      instruction: 你是场景包助手 v1
-'
-PACK_V2='id: pack-demo
-version: 1.1.0
-title: 演示场景包
-requires:
-  core: ">=1.0 <2.0"
-callables:
-  - kind: agent
-    key: pack.demo
-    title: 包内助手
-    description: v2
-    spec:
-      instruction: 你是场景包助手 v2
-'
-P1=$(python3 -c 'import json,sys;print(json.dumps({"manifest_yaml":sys.argv[1]}))' "$PACK_V1")
-INST=$(call POST /packs/install "$P1"); assert_eq "$(echo "$INST" | jget 'd["version"]')" "1.0.0" "Pack 1.0.0 安装成功"
-P2=$(python3 -c 'import json,sys;print(json.dumps({"manifest_yaml":sys.argv[1]}))' "$PACK_V2")
-UPG=$(call POST /packs/pack-demo/upgrade "$P2"); assert_eq "$(echo "$UPG" | jget 'd["version"]')" "1.1.0" "Pack 升级到 1.1.0"
-RB=$(call POST /packs/pack-demo/rollback "{}"); assert_eq "$(echo "$RB" | jget 'd["version"]')" "1.0.0" "Pack 回滚到 1.0.0"
-PACK_BAD=$(python3 -c 'import json;print(json.dumps({"manifest_yaml":"id: bad-pack\nversion: 1.0.0\ntitle: bad\nrequires:\n  core: \">=9.0 <10.0\"\ncallables: []\n"}))')
-assert_eq "$(code_of POST /packs/install "$PACK_BAD")" "400" "Pack 内核版本不满足被拒绝"
-# repo 内置场景包校验（contract-review）
-CR_PACK=$(python3 -c 'import json;print(json.dumps({"manifest_yaml":open("'"$ROOT_DIR"'/packs/contract-review/pack.yaml").read()}))')
-CRI=$(call POST /packs/install "$CR_PACK"); assert_eq "$(echo "$CRI" | jget 'd["version"]')" "1.0.0" "内置 contract-review 场景包安装成功"
+echo "== 12. 代码优先插件注册 / 网关 / 二次开发入口 =="
+PLIST=$(call GET /plugins)
+assert_contains "$(echo "$PLIST" | jget '[p["key"] for p in d["items"]]')" "contract-review" "插件注册表包含合同审查（contract-review）"
+assert_contains "$(echo "$PLIST" | jget '[p["key"] for p in d["items"]]')" "bidding" "插件注册表包含招投标（bidding）"
+assert_contains "$(call GET /plugins | jget '[p["key"] for p in d["items"] if p["enabled"]]')" "contract-review" "插件默认对租户启用"
+assert_eq "$(code_of GET /plugins/contract-review/api/reviews)" "200" "插件数据网关转发到合同审查插件（200）"
+assert_eq "$(code_of GET /plugins/no-such-plugin/api/x)" "404" "未注册插件访问返回 404"
+assert_eq "$(code_of GET /scenario/apps/x)" "404" "旧场景工作台接口已下线（404）"
 
 echo "== 13. 许可证与 Web 冒烟 =="
 LS=$(call GET /license/status); assert_eq "$(echo "$LS" | jget 'd["mode"]')" "community" "未强制许可时社区模式可用"

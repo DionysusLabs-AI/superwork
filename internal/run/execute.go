@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"superwork/internal/modelgw"
 	"superwork/internal/quota"
 	"superwork/internal/registry"
+	"superwork/internal/sandbox"
 	"superwork/internal/workflow"
 )
 
@@ -110,12 +113,18 @@ func (s *Service) ExecuteRun(ctx context.Context, runID uuid.UUID) error {
 			rc.AllowClaw = caps.Claw
 		}
 	}
+	appCfg := map[string]any{}
 	if r.AppID != nil {
-		var appKind string
+		var appKind, appStatus string
 		var appCfgRaw []byte
-		if qerr := s.st.Pool.QueryRow(ctx, `SELECT kind, config FROM apps WHERE id=$1 AND tenant_id=$2`, *r.AppID, r.TenantID).Scan(&appKind, &appCfgRaw); qerr == nil {
+		if qerr := s.st.Pool.QueryRow(ctx, `SELECT kind, status, config FROM apps WHERE id=$1 AND tenant_id=$2`, *r.AppID, r.TenantID).Scan(&appKind, &appStatus, &appCfgRaw); qerr == nil {
 			rc.AppKind = appKind
-			appCfg := map[string]any{}
+			if appStatus == "published" {
+				var verCfg []byte
+				if verr := s.st.Pool.QueryRow(ctx, `SELECT config FROM app_versions WHERE app_id=$1 ORDER BY version DESC LIMIT 1`, *r.AppID).Scan(&verCfg); verr == nil && len(verCfg) > 0 {
+					appCfgRaw = verCfg
+				}
+			}
 			_ = json.Unmarshal(appCfgRaw, &appCfg)
 			if b, ok := appCfg["code_interpreter"].(bool); ok {
 				rc.CodeInterpreter = b
@@ -163,6 +172,9 @@ func (s *Service) ExecuteRun(ctx context.Context, runID uuid.UUID) error {
 				}
 				if rootKind == "agent" {
 					rc.Depth = 0
+					spec = mergeAppAgentSpec(appCfg, spec)
+					applyRunOverrides(spec, input)
+					s.pushInputFiles(ctx, rc, input)
 					// record call stack so agent state keys are stable across resume
 					rc.CallStack = []string{fmt.Sprintf("%s@%d", c.Ref, v.Version)}
 					out, execErr = s.ag.Execute(rc, c, v, spec, input)
@@ -381,3 +393,162 @@ func summarizeJSON(raw []byte) string {
 
 var _ = time.Now
 var _ = registry.Ref
+
+// mergeAppAgentSpec overlays application-level resource bindings onto the bound Agent spec so
+// that configuration made in the app editor takes effect at runtime. Published callable
+// versions are never mutated; the merged copy lives only for this run.
+func mergeAppAgentSpec(appCfg, spec map[string]any) map[string]any {
+	out := make(map[string]any, len(spec)+8)
+	for k, v := range spec {
+		out[k] = v
+	}
+	if len(appCfg) == 0 {
+		return out
+	}
+	mergeRefs := func(vals ...any) []any {
+		seen := map[string]bool{}
+		list := []any{}
+		add := func(raw any) {
+			switch x := raw.(type) {
+			case string:
+				for _, p := range strings.Split(x, ",") {
+					p = strings.TrimSpace(p)
+					if p != "" && !seen[p] {
+						seen[p] = true
+						list = append(list, p)
+					}
+				}
+			case []any:
+				for _, it := range x {
+					if str, ok := it.(string); ok && strings.TrimSpace(str) != "" && !seen[str] {
+						seen[str] = true
+						list = append(list, str)
+					}
+				}
+			case []string:
+				for _, str := range x {
+					if strings.TrimSpace(str) != "" && !seen[str] {
+						seen[str] = true
+						list = append(list, str)
+					}
+				}
+			}
+		}
+		for _, v := range vals {
+			add(v)
+		}
+		return list
+	}
+	// Tools: merge app tools plus agent-declared allowed_callables/tools.
+	if l := mergeRefs(spec["allowed_callables"], spec["tools"], appCfg["tools"]); len(l) > 0 {
+		out["allowed_callables"] = l
+		delete(out, "tools")
+	}
+	for _, key := range []string{"sub_agents", "skills", "memory_stores", "builtin_tools"} {
+		if l := mergeRefs(spec[key], appCfg[key]); len(l) > 0 {
+			if key == "sub_agents" && len(l) > 20 {
+				l = l[:20]
+			}
+			out[key] = l
+		}
+	}
+	if l := mergeRefs(spec["knowledge"], appCfg["knowledge"]); len(l) > 0 {
+		out["knowledge"] = l
+	}
+	if m, _ := appCfg["model"].(string); strings.TrimSpace(m) != "" {
+		out["model"] = m
+	}
+	if p, _ := appCfg["prompt"].(string); strings.TrimSpace(p) != "" {
+		ins, _ := out["instruction"].(string)
+		if ins == "" {
+			ins, _ = out["prompt"].(string)
+		}
+		out["instruction"] = ins + "\n\n[应用级补充指令]\n" + p
+	}
+	return out
+}
+
+// applyRunOverrides applies per-run choices from the workbench composer (model / skills / tools)
+// on top of the merged app+agent spec without mutating published versions.
+func applyRunOverrides(spec, input map[string]any) {
+	if spec == nil || input == nil {
+		return
+	}
+	if m, _ := input["__model"].(string); strings.TrimSpace(m) != "" {
+		spec["model"] = strings.TrimSpace(m)
+	}
+	union := func(key string, extra any) {
+		arr, ok := extra.([]any)
+		if !ok || len(arr) == 0 {
+			return
+		}
+		seen := map[string]bool{}
+		out := []any{}
+		addOne := func(v any) {
+			s, ok := v.(string)
+			if !ok {
+				return
+			}
+			s = strings.TrimSpace(s)
+			if s != "" && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+		switch x := spec[key].(type) {
+		case []any:
+			for _, v := range x {
+				addOne(v)
+			}
+		case string:
+			for _, p := range strings.Split(x, ",") {
+				addOne(p)
+			}
+		}
+		for _, v := range arr {
+			addOne(v)
+		}
+		spec[key] = out
+	}
+	union("skills", input["__skills"])
+	union("allowed_callables", input["__tools"])
+}
+
+// pushInputFiles stages uploaded chat attachments into the sandbox workspace input/ directory
+// (session-scoped, so later turns in the same conversation can read them without re-upload).
+func (s *Service) pushInputFiles(ctx context.Context, rc *callable.RunContext, input map[string]any) {
+	if s.svc == nil || s.svc.Sandbox == nil || s.svc.Obj == nil || rc == nil || input == nil {
+		return
+	}
+	raw, _ := input["__files"].([]any)
+	if len(raw) == 0 {
+		return
+	}
+	files := make([]sandbox.FileInput, 0, len(raw))
+	for _, it := range raw {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		key, _ := m["s3_key"].(string)
+		name, _ := m["name"].(string)
+		if key == "" || name == "" {
+			continue
+		}
+		data, gerr := s.svc.Obj.Get(ctx, key)
+		if gerr != nil || len(data) == 0 || len(data) > 20<<20 {
+			continue
+		}
+		safe := filepath.Base(name)
+		if safe == "" || safe == "." || safe == "/" || strings.Contains(safe, "..") {
+			continue
+		}
+		files = append(files, sandbox.FileInput{Name: "input/" + safe, Data: data})
+	}
+	if len(files) == 0 {
+		return
+	}
+	if err := s.svc.Sandbox.PutFiles(ctx, rc.TenantID, rc.AppID, callable.WorkspaceKey(rc), files); err != nil {
+		log.Printf("stage attachments to sandbox failed: %v", err)
+	}
+}

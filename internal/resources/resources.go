@@ -166,7 +166,7 @@ func (s *Service) ListPortalApps(ctx context.Context, p *identity.Principal) ([]
 		_ = json.Unmarshal(cfg, &cm)
 		out = append(out, map[string]any{
 			"id": id, "key": key, "name": name, "description": desc, "kind": kind, "version": ver,
-			"welcome": cm["welcome"], "examples": cm["examples"],
+			"welcome": cm["welcome"], "examples": cm["examples"], "pack_key": cm["pack_key"],
 		})
 	}
 	return out, rows.Err()

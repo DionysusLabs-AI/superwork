@@ -1,0 +1,69 @@
+{
+  "errors": [],
+  "diag": [
+    {
+      "name": "01-cover",
+      "scrollH": 1440,
+      "clientH": 1440,
+      "scrollW": 1080,
+      "bad": [],
+      "textOverflow": []
+    },
+    {
+      "name": "02-what",
+      "scrollH": 1440,
+      "clientH": 1440,
+      "scrollW": 1080,
+      "bad": [],
+      "textOverflow": []
+    },
+    {
+      "name": "03-workbench",
+      "scrollH": 1440,
+      "clientH": 1440,
+      "scrollW": 1080,
+      "bad": [],
+      "textOverflow": []
+    },
+    {
+      "name": "04-knowledge",
+      "scrollH": 1440,
+      "clientH": 1440,
+      "scrollW": 1080,
+      "bad": [],
+      "textOverflow": []
+    },
+    {
+      "name": "05-workflow",
+      "scrollH": 1440,
+      "clientH": 1440,
+      "scrollW": 1080,
+      "bad": [],
+      "textOverflow": []
+    },
+    {
+      "name": "06-plugins",
+      "scrollH": 1440,
+      "clientH": 1440,
+      "scrollW": 1080,
+      "bad": [],
+      "textOverflow": []
+    },
+    {
+      "name": "07-governance",
+      "scrollH": 1440,
+      "clientH": 1440,
+      "scrollW": 1080,
+      "bad": [],
+      "textOverflow": []
+    },
+    {
+      "name": "08-opensource",
+      "scrollH": 1440,
+      "clientH": 1440,
+      "scrollW": 1080,
+      "bad": [],
+      "textOverflow": []
+    }
+  ]
+}

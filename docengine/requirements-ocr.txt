@@ -1,0 +1,5 @@
+# 可选：PaddleOCR 图片/扫描件文字识别（CPU 版；离线交付请预先下载 wheels 放入 docengine/wheels-ocr）
+paddlepaddle>=3.0.0
+paddleocr>=3.0.0
+pymupdf>=1.24.0
+pypdfium2>=4.0.0

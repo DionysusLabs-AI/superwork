@@ -96,11 +96,19 @@ services:
       HTTP_ALLOWLIST: "${HTTP_ALLOWLIST:-host.docker.internal,superwork,docengine,localhost,127.0.0.1}"
       SUPERWORK_WORKERS: "${SUPERWORK_WORKERS:-4}"
       SUPERWORK_DATA_DIR: "/data"
-      SUPERWORK_PACKS_DIR: "/app/packs"
+      SUPERWORK_PLUGIN_TOKEN: "${SUPERWORK_PLUGIN_TOKEN:-superwork-plugin-token}"
+      PLUGIN_DAEMON_URL: "http://plugin-daemon:8300"
       SUPERWORK_ENABLE_BASH: "${SUPERWORK_ENABLE_BASH:-false}"
       SUPERWORK_APPROVAL_ESCALATE_MIN: "${SUPERWORK_APPROVAL_ESCALATE_MIN:-30}"
       SANDBOX_URL: "${SANDBOX_URL:-}"
       SANDBOX_TOKEN: "${SANDBOX_TOKEN:-superwork-sandbox-token}"
+      # 内网 SMTP：配置后员工可通过邮箱验证码自助重置密码；留空则回退管理员审批
+      SUPERWORK_SMTP_HOST: "${SUPERWORK_SMTP_HOST:-}"
+      SUPERWORK_SMTP_PORT: "${SUPERWORK_SMTP_PORT:-25}"
+      SUPERWORK_SMTP_USER: "${SUPERWORK_SMTP_USER:-}"
+      SUPERWORK_SMTP_PASS: "${SUPERWORK_SMTP_PASS:-}"
+      SUPERWORK_SMTP_FROM: "${SUPERWORK_SMTP_FROM:-}"
+      SUPERWORK_SMTP_TLS: "${SUPERWORK_SMTP_TLS:-none}"
     ports:
       - "8080:8080"
       - "127.0.0.1:9090:9090"
@@ -109,6 +117,35 @@ services:
     networks:
       default: {}
       sandbox-net: {}
+    restart: unless-stopped
+
+  # 插件守护进程：唯一受信的插件运行时。管理员在网页上传 .swpkg 安装包，daemon 负责解包、
+  # 迁移/健康检查、按需拉起隔离工作进程与统一路由（/rt/<key>/...）；插件不再各自占容器与端口。
+  plugin-daemon:
+    build:
+      context: ../..
+      dockerfile: plugins/daemon/Dockerfile
+      args:
+        PLUGIN_SIGNING_KEY: "${PLUGIN_SIGNING_KEY:?PLUGIN_SIGNING_KEY is required; run distro/scripts/gen_plugin_signing_key.sh}"
+    image: superwork/plugin-daemon:1.0.0
+    container_name: superwork-plugin-daemon
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      PLUGIN_DAEMON_PORT: "8300"
+      PLUGIN_TOKEN: "${SUPERWORK_PLUGIN_TOKEN:-superwork-plugin-token}"
+      DATABASE_URL: "postgres://${PG_USER:-superwork}:${PG_PASSWORD:-superwork}@postgres:5432/${PG_DB:-superwork}?sslmode=disable"
+      KERNEL_SDK_URL: "http://superwork:8080/api/v1/plugin-sdk"
+      PLUGIN_DATA_DIR: "/data"
+      PLUGIN_BUNDLED_DIR: "/app/bundled"
+      # 内置包验签公钥；支持逗号分隔多个公钥用于轮换
+      PLUGIN_SIGNING_PUBKEY: "${PLUGIN_SIGNING_PUBKEY:?PLUGIN_SIGNING_PUBKEY is required; run distro/scripts/gen_plugin_signing_key.sh}"
+    volumes:
+      - plugindata:/data
+    pids_limit: 256
+    mem_limit: 2g
     restart: unless-stopped
 
   # 可选：隔离代码沙箱（docker compose --profile code up -d；同时 .env 设置 SANDBOX_URL）
@@ -122,20 +159,21 @@ services:
     profiles: ["code"]
     environment:
       SANDBOX_TOKEN: "${SANDBOX_TOKEN:-superwork-sandbox-token}"
-      SANDBOX_MAX_TIMEOUT_MS: "${SANDBOX_MAX_TIMEOUT_MS:-30000}"
+      SANDBOX_MAX_TIMEOUT_MS: "${SANDBOX_MAX_TIMEOUT_MS:-120000}"
+      SANDBOX_MAX_ARTIFACTS: "${SANDBOX_MAX_ARTIFACTS:-50}"
     networks:
       - sandbox-net
     read_only: true
     tmpfs:
-      - "/tmp:size=64m,mode=1777"
+      - "/tmp:size=128m,mode=1777"
     volumes:
       - sandboxdata:/workspace
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 64
-    mem_limit: 512m
+    pids_limit: 128
+    mem_limit: 1g
     cpus: 1.0
     restart: unless-stopped
 
@@ -165,3 +203,4 @@ volumes:
   pgdata:
   seaweeddata:
   sandboxdata:
+  plugindata:

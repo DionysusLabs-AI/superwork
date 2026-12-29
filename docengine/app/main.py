@@ -13,11 +13,12 @@ import io
 import json
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -27,8 +28,142 @@ MAX_UPLOAD = int(os.environ.get("DOCENGINE_MAX_MB", "80")) * 1024 * 1024
 app = FastAPI(title="SuperWork docengine", version=APP_VERSION)
 
 
-def _capabilities() -> Dict[str, bool]:
-    caps = {"pypdf": False, "docx": False, "pptx": False, "xlsx": False, "ocr": False, "docling": False}
+_OCR_LOCK = threading.Lock()
+_OCR_ENGINE: Any = None
+_OCR_INIT_ERROR: Optional[str] = None
+
+
+def _ocr_available() -> bool:
+    try:
+        import paddleocr  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _get_ocr_engine() -> Any:
+    """Lazy PaddleOCR singleton (supports PaddleOCR 2.x and 3.x constructors)."""
+    global _OCR_ENGINE, _OCR_INIT_ERROR
+    if _OCR_ENGINE is not None:
+        return _OCR_ENGINE
+    with _OCR_LOCK:
+        if _OCR_ENGINE is not None:
+            return _OCR_ENGINE
+        from paddleocr import PaddleOCR  # type: ignore
+
+        lang = os.environ.get("OCR_LANG", "ch")
+        # 关闭 oneDNN/MKLDNN，规避 PaddlePaddle 3.x CPU PIR 指令不兼容问题
+        os.environ.setdefault("FLAGS_use_mkldnn", "0")
+        try:
+            _OCR_ENGINE = PaddleOCR(
+                lang=lang,
+                use_doc_orientation_classify=False,
+                use_doc_unwarping=False,
+                use_textline_orientation=True,
+                enable_mkldnn=False,
+            )
+        except TypeError:
+            try:
+                _OCR_ENGINE = PaddleOCR(
+                    lang=lang,
+                    use_doc_orientation_classify=False,
+                    use_doc_unwarping=False,
+                    use_textline_orientation=True,
+                )
+            except TypeError:
+                _OCR_ENGINE = PaddleOCR(use_angle_cls=True, lang=lang, show_log=False)
+        return _OCR_ENGINE
+
+
+def _poly_bbox(box: Any) -> List[float]:
+    try:
+        pts = box.tolist() if hasattr(box, "tolist") else box
+        xs = [float(p[0]) for p in pts]
+        ys = [float(p[1]) for p in pts]
+        return [min(xs), min(ys), max(xs), max(ys)]
+    except Exception:
+        return [0.0, 0.0, 0.0, 0.0]
+
+
+def _ocr_image_bytes(data: bytes) -> List[Dict[str, Any]]:
+    import numpy as np
+    from PIL import Image
+
+    img = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+    engine = _get_ocr_engine()
+    lines: List[Dict[str, Any]] = []
+    # PaddleOCR 3.x: predict() returns result objects/dicts with rec_texts/rec_scores/rec_polys
+    if hasattr(engine, "predict"):
+        try:
+            results = engine.predict(img)
+            for res in results or []:
+                payload: Any = None
+                if isinstance(res, dict):
+                    payload = res.get("res", res)
+                else:
+                    j = getattr(res, "json", None)
+                    if j is not None:
+                        payload = j() if callable(j) else j
+                        if isinstance(payload, dict) and "res" in payload:
+                            payload = payload["res"]
+                if not isinstance(payload, dict):
+                    continue
+                texts = payload.get("rec_texts") or []
+                scores = payload.get("rec_scores") or []
+                polys = payload.get("rec_polys") or payload.get("dt_polys") or []
+                for i, txt in enumerate(texts):
+                    conf = float(scores[i]) if i < len(scores) else 0.0
+                    bbox = _poly_bbox(polys[i]) if i < len(polys) else [0.0, 0.0, 0.0, 0.0]
+                    lines.append({"text": str(txt), "bbox": bbox, "confidence": conf})
+            if lines:
+                return lines
+        except Exception:
+            lines = []
+    # PaddleOCR 2.x: ocr(img, cls=True) -> [[ [box, (text, score)], ... ]]
+    if hasattr(engine, "ocr"):
+        try:
+            result = engine.ocr(img, cls=True)
+            for page in result or []:
+                for item in page or []:
+                    try:
+                        box, rec = item
+                        txt, conf = rec
+                        lines.append({"text": str(txt), "bbox": _poly_bbox(box), "confidence": float(conf)})
+                    except Exception:
+                        continue
+        except TypeError:
+            result = engine.ocr(img)
+            for page in result or []:
+                for item in page or []:
+                    try:
+                        box, rec = item
+                        txt, conf = rec
+                        lines.append({"text": str(txt), "bbox": _poly_bbox(box), "confidence": float(conf)})
+                    except Exception:
+                        continue
+    return lines
+
+
+def _pdf_page_ocr(data: bytes, page_index: int) -> List[Dict[str, Any]]:
+    if not _ocr_available():
+        return []
+    try:
+        import pypdfium2 as pdfium  # type: ignore
+
+        pdf = pdfium.PdfDocument(data)
+        page = pdf[page_index]
+        bitmap = page.render(scale=2.0)
+        pil = bitmap.to_pil()
+        buf = io.BytesIO()
+        pil.save(buf, format="PNG")
+        pdf.close()
+        return _ocr_image_bytes(buf.getvalue())
+    except Exception:
+        return []
+
+
+def _capabilities() -> Dict[str, Any]:
+    caps = {"pypdf": False, "docx": False, "pptx": False, "xlsx": False, "ocr": False, "docling": False, "ocr_engine": "", "pymupdf": False, "pdf_render": False}
     try:
         import pypdf  # noqa: F401
         caps["pypdf"] = True
@@ -49,11 +184,19 @@ def _capabilities() -> Dict[str, bool]:
         caps["xlsx"] = True
     except Exception:
         pass
-    try:
-        import paddleocr  # noqa: F401
+    if _ocr_available():
         caps["ocr"] = True
+        caps["ocr_engine"] = "paddleocr"
+    try:
+        import fitz  # noqa: F401
+        caps["pymupdf"] = True
     except Exception:
         pass
+    try:
+        import pypdfium2  # noqa: F401
+        caps["pdf_render"] = True
+    except Exception:
+        caps["pdf_render"] = False
     try:
         import docling  # noqa: F401
         caps["docling"] = True
@@ -73,33 +216,96 @@ def _page(page: int, text: str, blocks: Optional[List[Dict[str, Any]]] = None) -
     return {"page": page, "text": text, "blocks": blocks}
 
 
+def _parse_pdf_pymupdf(data: bytes) -> Dict[str, Any]:
+    import pymupdf  # type: ignore
+
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    pages: List[Dict[str, Any]] = []
+    md_parts: List[str] = []
+    ocr_pages = 0
+    for idx in range(len(doc)):
+        page = doc[idx]
+        w = float(page.rect.width or 595)
+        h = float(page.rect.height or 842)
+        blocks: List[Dict[str, Any]] = []
+        try:
+            for b in page.get_text("blocks"):
+                if len(b) >= 7 and int(b[6]) == 0:
+                    t = str(b[4] or "").strip()
+                    if t:
+                        blocks.append({"text": t, "bbox": [float(b[0]), float(b[1]), float(b[2]), float(b[3])]})
+        except Exception:
+            blocks = []
+        pg_text = "\n".join(b["text"] for b in blocks)
+        if not pg_text.strip() and _ocr_available():
+            olines = _pdf_page_ocr(data, idx)
+            if olines:
+                blocks = [{"text": l["text"], "bbox": l["bbox"]} for l in olines]
+                pg_text = "\n".join(l["text"] for l in olines)
+                ocr_pages += 1
+        pg = _page(idx + 1, pg_text, blocks)
+        pg["width"] = w
+        pg["height"] = h
+        pages.append(pg)
+        if pg_text.strip():
+            md_parts.append(f"<!-- page {idx + 1} -->\n{pg_text}")
+    doc.close()
+    return {
+        "markdown": "\n\n".join(md_parts),
+        "pages": pages,
+        "tables": [],
+        "meta": {"parser": "pymupdf+paddleocr" if ocr_pages else "pymupdf", "page_count": len(pages), "ocr_pages": ocr_pages},
+    }
+
+
 def parse_pdf(data: bytes) -> Dict[str, Any]:
-    """PDF 文本层解析（pypdf，纯 Python）。包含 page / line-block / 全文 markdown。"""
+    """PDF 解析：优先 PyMuPDF 获取精确段落 bbox（用于原文定位高亮），不可用时回退 pypdf。"""
+    try:
+        import pymupdf  # noqa: F401
+        return _parse_pdf_pymupdf(data)
+    except Exception:
+        pass
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data))
     pages: List[Dict[str, Any]] = []
     md_parts: List[str] = []
+    ocr_pages = 0
     for idx, page in enumerate(reader.pages):
         try:
             text = page.extract_text() or ""
         except Exception:
             text = ""
+        try:
+            w = float(page.mediabox.width or 595)
+            h = float(page.mediabox.height or 842)
+        except Exception:
+            w, h = 595.0, 842.0
         blocks: List[Dict[str, Any]] = []
         for ln in text.splitlines():
             t = ln.strip()
             if t:
-                # pypdf 不提供稳定的逐行坐标；给出整页参考坐标，页码级引用由其定位
                 blocks.append({"text": t, "bbox": [36, 36, 559, 806]})
         pg_text = "\n".join(b["text"] for b in blocks) if blocks else text
-        pages.append(_page(idx + 1, pg_text, blocks))
+        ocr_used = False
+        if not pg_text.strip() and _ocr_available():
+            olines = _pdf_page_ocr(data, idx)
+            if olines:
+                blocks = [{"text": l["text"], "bbox": l["bbox"]} for l in olines]
+                pg_text = "\n".join(l["text"] for l in olines)
+                ocr_used = True
+                ocr_pages += 1
+        pg = _page(idx + 1, pg_text, blocks)
+        pg["width"] = w
+        pg["height"] = h
+        pages.append(pg)
         if pg_text.strip():
             md_parts.append(f"<!-- page {idx + 1} -->\n{pg_text}")
     return {
         "markdown": "\n\n".join(md_parts),
         "pages": pages,
         "tables": [],
-        "meta": {"parser": "pypdf", "page_count": len(pages)},
+        "meta": {"parser": "pypdf+paddleocr" if ocr_pages else "pypdf", "page_count": len(pages), "ocr_pages": ocr_pages},
     }
 
 
@@ -214,9 +420,30 @@ def parse_text(text: str, parser: str) -> Dict[str, Any]:
     return {"markdown": text, "pages": pages, "tables": [], "meta": {"parser": parser, "page_count": len(pages)}}
 
 
+def parse_image(data: bytes) -> Dict[str, Any]:
+    """OCR an image (png/jpg/webp/bmp/tiff) with PaddleOCR into a one-page IR."""
+    if not _ocr_available():
+        raise RuntimeError("PaddleOCR 未安装，无法解析图片")
+    from PIL import Image
+
+    im = Image.open(io.BytesIO(data))
+    w, h = float(im.width), float(im.height)
+    lines = _ocr_image_bytes(data)
+    text = "\n".join(l["text"] for l in lines)
+    blocks = [{"text": l["text"], "bbox": l["bbox"]} for l in lines]
+    pg = _page(1, text, blocks)
+    pg["width"], pg["height"] = w, h
+    return {
+        "markdown": text,
+        "pages": [pg],
+        "tables": [],
+        "meta": {"parser": "paddleocr", "line_count": len(lines)},
+    }
+
+
 @app.post("/parse")
-async def parse(file: UploadFile = File(...)) -> JSONResponse:
-    data = await file.read()
+def parse(file: UploadFile = File(...)) -> JSONResponse:
+    data = file.file.read()
     if len(data) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail="file too large")
     name = (file.filename or "upload").lower()
@@ -235,6 +462,8 @@ async def parse(file: UploadFile = File(...)) -> JSONResponse:
             ir = parse_html(data)
         elif ext in ("md", "markdown", "txt", "csv", "json", "log"):
             ir = parse_text(data.decode("utf-8", errors="ignore"), "text")
+        elif ext in ("png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"):
+            ir = parse_image(data)
         else:
             # try PDF magic, then plain text fallback
             if data[:4] == b"%PDF":
@@ -417,24 +646,45 @@ def render(req: RenderRequest) -> StreamingResponse:
 
 
 @app.post("/ocr")
-async def ocr(file: UploadFile = File(...)) -> JSONResponse:
+def ocr(file: UploadFile = File(...)) -> JSONResponse:
+    if not _ocr_available():
+        return JSONResponse(status_code=501, content={"error": {"code": "E_MODEL_UNAVAILABLE", "message": "OCR 未安装（PaddleOCR）"}})
+    data = file.file.read()
+    if not data:
+        return JSONResponse(status_code=400, content={"error": {"code": "E_VALIDATION", "message": "empty image"}})
     try:
-        from paddleocr import PaddleOCR  # type: ignore
-    except Exception:
-        return JSONResponse(status_code=501, content={"error": {"code": "E_MODEL_UNAVAILABLE", "message": "OCR 未安装（可选 PaddleOCR）"}})
-    # PaddleOCR lazy init (only when explicitly installed)
-    import numpy as np
-    from PIL import Image
+        lines = _ocr_image_bytes(data)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(status_code=422, content={"error": {"code": "E_OCR_FAILED", "message": str(exc)}})
+    return JSONResponse(content={"engine": "paddleocr", "lines": lines, "text": "\n".join(x["text"] for x in lines)})
 
-    data = await file.read()
-    img = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
-    engine = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
-    result = engine.ocr(img, cls=True)
-    lines = []
-    for page in result or []:
-        for item in page or []:
-            box, (txt, conf) = item
-            xs = [p[0] for p in box]
-            ys = [p[1] for p in box]
-            lines.append({"text": txt, "bbox": [min(xs), min(ys), max(xs), max(ys)], "confidence": float(conf)})
-    return JSONResponse(content={"lines": lines, "text": "\n".join(x["text"] for x in lines)})
+
+@app.post("/render_page")
+def render_page(file: UploadFile = File(...), page: int = Form(1), scale: float = Form(1.6)) -> StreamingResponse:
+    """Render one PDF page to PNG (used by the scenario document viewer for source highlighting).
+    Prefer PyMuPDF (renders non-embedded CJK fonts), fallback to pypdfium2."""
+    data = file.file.read()
+    try:
+        import pymupdf  # type: ignore
+
+        doc = pymupdf.open(stream=data, filetype="pdf")
+        idx = max(0, min(page - 1, len(doc) - 1))
+        pix = doc[idx].get_pixmap(matrix=pymupdf.Matrix(scale, scale))
+        png = pix.tobytes("png")
+        doc.close()
+        return StreamingResponse(io.BytesIO(png), media_type="image/png")
+    except Exception:
+        pass
+    try:
+        import pypdfium2 as pdfium  # type: ignore
+
+        pdf = pdfium.PdfDocument(data)
+        idx = max(0, min(page - 1, len(pdf) - 1))
+        bitmap = pdf[idx].render(scale=scale)
+        pil = bitmap.to_pil()
+        pdf.close()
+        buf = io.BytesIO()
+        pil.save(buf, format="PNG")
+        return StreamingResponse(io.BytesIO(buf.getvalue()), media_type="image/png")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"render_page failed: {exc}")

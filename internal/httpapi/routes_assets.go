@@ -420,6 +420,64 @@ func (a *API) handleGetRun(c *gin.Context) {
 	c.JSON(200, r)
 }
 
+// handleRunSteer queues an additional instruction for an in-flight Agent run. The agent
+// merges pending steers into the conversation right before its next model step.
+func (a *API) handleRunSteer(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Text string `json:"text"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	text := strings.TrimSpace(in.Text)
+	if text == "" {
+		a.fail(c, apperr.New(apperr.CodeValidation, "追加指令不能为空"))
+		return
+	}
+	if len([]rune(text)) > 2000 {
+		a.fail(c, apperr.New(apperr.CodeValidation, "追加指令不能超过 2000 字"))
+		return
+	}
+	ctx := c.Request.Context()
+	p := principal(c)
+	r, err := a.runs.GetRun(ctx, p.TenantID, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	if r.UserID != p.UserID && p.TenantRole != "owner" && p.TenantRole != "admin" {
+		a.fail(c, apperr.New(apperr.CodeForbidden, "只能对自己发起的运行追加指令"))
+		return
+	}
+	switch r.Status {
+	case "queued", "running", "waiting_approval":
+	default:
+		a.fail(c, apperr.New(apperr.CodeConflict, "运行已结束或当前状态不支持追加指令: "+r.Status))
+		return
+	}
+	if r.AppID == nil {
+		a.fail(c, apperr.New(apperr.CodeValidation, "仅 Agent 类应用运行支持追加指令"))
+		return
+	}
+	var appKind string
+	if qerr := a.st.Pool.QueryRow(ctx, `SELECT kind FROM apps WHERE id=$1 AND tenant_id=$2`, *r.AppID, p.TenantID).Scan(&appKind); qerr != nil ||
+		(appKind != "agent" && appKind != "multi_agent" && appKind != "claw") {
+		a.fail(c, apperr.New(apperr.CodeValidation, "仅 Agent 类应用运行支持追加指令"))
+		return
+	}
+	_, err = a.st.Pool.Exec(ctx, `INSERT INTO run_steers(run_id,tenant_id,user_id,content) VALUES ($1,$2,$3,$4)`, id, p.TenantID, p.UserID, text)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "run.steer", "run", id.String(), "ok", map[string]any{"chars": len([]rune(text))})
+	c.JSON(202, gin.H{"queued": true})
+}
+
 func (a *API) handleListRunEvents(c *gin.Context) {
 	id, ok := parseID(c, "id")
 	if !ok {
@@ -458,7 +516,9 @@ func (a *API) handleRunEventsSSE(c *gin.Context) {
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	flusher, _ := c.Writer.(http.Flusher)
-	deadline := time.Now().Add(5 * time.Minute)
+	hubCh, cancelSub := events.DefaultHub.Subscribe(id)
+	defer cancelSub()
+	deadline := time.Now().Add(10 * time.Minute)
 	for {
 		evs, err := events.List(c.Request.Context(), a.st, id, after)
 		if err != nil {
@@ -469,11 +529,28 @@ func (a *API) handleRunEventsSSE(c *gin.Context) {
 			fmt.Fprintf(c.Writer, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Type, data)
 			after = ev.Seq
 		}
-		if flusher != nil {
+		wrote := len(evs) > 0
+		// Drain ephemeral deltas (model token stream) after persisted events so ordering is stable.
+	drain:
+		for hubCh != nil {
+			select {
+			case d, ok := <-hubCh:
+				if !ok {
+					hubCh = nil
+					break drain
+				}
+				data, _ := json.Marshal(d.Data)
+				fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", d.Type, data)
+				wrote = true
+			default:
+				break drain
+			}
+		}
+		if wrote && flusher != nil {
 			flusher.Flush()
 		}
 		r, err := a.runs.GetRun(c.Request.Context(), p.TenantID, id)
-		if err == nil && (r.Status == "succeeded" || r.Status == "failed" || r.Status == "cancelled" || r.Status == "waiting_approval" || r.Status == "waiting_input") && len(evs) == 0 {
+		if err == nil && (r.Status == "succeeded" || r.Status == "failed" || r.Status == "cancelled" || r.Status == "waiting_approval" || r.Status == "waiting_input") && !wrote {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -482,7 +559,7 @@ func (a *API) handleRunEventsSSE(c *gin.Context) {
 		select {
 		case <-c.Request.Context().Done():
 			return
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(120 * time.Millisecond):
 		}
 	}
 }

@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, listOf, fmtTime, getActiveSpaceId } from '../api'
-import { Alert, Badge, Field, Modal, StatusBadge, toast } from '../ui'
+import { Alert, Badge, Field, Modal, StatusBadge, toast, Select, MoreMenu } from '../ui'
 import Icon from '../icons'
+import { AppIcon } from '../AppIcon'
 
 // 分层：常用三种模式直接展示；多 Agent / Claw 放在「高级模式」里，并受租户能力开关控制
 const MODES = [
@@ -61,6 +62,14 @@ export default function Apps() {
     } catch (e2) { setErr(e2.message) } finally { setSubmitting(false) }
   }
 
+  const archiveApp = async (a) => {
+    if (!confirm(`确认下架应用「${a.name}」？下架需审批，下架后员工无法在应用入口使用。`)) return
+    try { const r = await api(`/apps/${a.id}/archive`, { method: 'POST', body: {} }); toast(r.status === 'pending_approval' ? '下架申请已提交，等待审批' : '应用已下架'); qc.invalidateQueries({ queryKey: ['apps'] }); qc.invalidateQueries({ queryKey: ['approvals'] }) } catch (e) { toast(e.message, 'error') }
+  }
+  const deleteApp = async (a) => {
+    if (!confirm(`确认彻底删除应用「${a.name}」？删除不可恢复（已发布应用需先下架）。`)) return
+    try { await api(`/apps/${a.id}`, { method: 'DELETE' }); toast('应用已删除'); qc.invalidateQueries({ queryKey: ['apps'] }) } catch (e) { toast(e.message, 'error') }
+  }
   const all = listOf(apps.data)
   const list = all.filter((a) => (!status || a.status === status) && (!kindF || a.kind === kindF) && (!q.trim() || (a.name + a.key + (a.description || '')).toLowerCase().includes(q.trim().toLowerCase())))
   const commonModes = MODES.filter((m) => m.tier === 'common')
@@ -98,10 +107,10 @@ export default function Apps() {
             <button key={v} className={status === v ? 'active' : ''} onClick={() => setStatus(v)}>{l}{v === '' ? ` ${all.length}` : ` ${all.filter((a) => a.status === v).length}`}</button>
           ))}
         </div>
-        <select className="input" style={{ width: 140 }} value={kindF} onChange={(e) => setKindF(e.target.value)}>
+        <Select className="input" style={{ width: 140 }} value={kindF} onChange={(e) => setKindF(e.target.value)}>
           <option value="">全部模式</option>
           {MODES.filter((m) => !modeLocked(m)).map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
-        </select>
+        </Select>
         <div className="spacer" />
         <div className="search-box">
           <Icon name="search" size={14} />
@@ -124,8 +133,13 @@ export default function Apps() {
                 {list.map((a) => (
                   <tr key={a.id}>
                     <td>
-                      <Link to={`/apps/${a.id}`} style={{ fontWeight: 600 }}>{a.name}</Link>
-                      <div className="cell-sub"><span className="mono">{a.key}</span>{a.description ? ` · ${a.description}` : ''}</div>
+                      <div className="apps-cell">
+                        <AppIcon size={38} />
+                        <div style={{ minWidth: 0 }}>
+                          <Link to={`/apps/${a.id}`} className="apps-name">{a.name}</Link>
+                          <div className="cell-sub"><span className="mono">{a.key}</span>{a.description ? ` · ${a.description}` : ''}</div>
+                        </div>
+                      </div>
                     </td>
                     <td><Badge tone="info">{KIND_LABEL[a.kind] || a.kind}</Badge></td>
                     <td className="mono small">{a.callable_ref || <span className="muted">—</span>}</td>
@@ -133,8 +147,11 @@ export default function Apps() {
                     <td>{a.has_pending_diff ? <Badge tone="warn">有未发布变更</Badge> : <Badge tone="ok">与发布一致</Badge>}</td>
                     <td className="small muted">{fmtTime(a.updated_at)}</td>
                     <td className="actions-cell">
-                      <Link className="btn btn-sm btn-primary" to={`/apps/${a.id}`}>打开编辑器</Link>{' '}
-                      <Link className="btn btn-sm" to="/portal">门户</Link>
+                      <Link className="btn btn-sm btn-primary" to={`/apps/${a.id}`}>打开编辑器</Link>
+                      <MoreMenu items={[
+                        a.status === 'published' ? { label: '下架（需审批）', onClick: () => archiveApp(a) } : null,
+                        a.status !== 'published' ? { label: '删除', danger: true, onClick: () => deleteApp(a) } : null,
+                      ]} />
                     </td>
                   </tr>
                 ))}
@@ -174,10 +191,10 @@ export default function Apps() {
             <Field label="描述"><input className="input" value={form.description} onChange={set('description')} placeholder="简要说明应用用途" /></Field>
             {needsRef && (
               <Field label={`绑定可调用体（已发布 ${form.kind === 'workflow' ? '工作流' : 'Agent'}）`} hint={form.kind === 'claw' ? '本地工作区模式需绑定在 Agent 管理中声明了 builtin_tools 的 Agent' : form.kind === 'multi_agent' ? '多 Agent 模式需绑定声明了 sub_agents 的 Agent' : '发布前校验要求该 callable 已发布'}>
-                <select className="input" value={form.callable_ref} onChange={set('callable_ref')}>
+                <Select className="input" value={form.callable_ref} onChange={set('callable_ref')}>
                   <option value="">请选择</option>
                   {refs.map((c) => <option key={c.id} value={c.ref}>{c.ref} · {c.title || c.key}（v{c.current_version}）</option>)}
-                </select>
+                </Select>
                 {refs.length === 0 && <span className="hint" style={{ color: 'var(--warning)' }}>暂无可用的{form.kind === 'workflow' ? '工作流' : ' Agent'}，请先到「{form.kind === 'workflow' ? '工作流编排 / Agent 管理' : 'Agent 管理'}」创建并发布。</span>}
               </Field>
             )}

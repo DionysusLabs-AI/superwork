@@ -474,58 +474,7 @@ func (a *API) handleListAlerts(c *gin.Context) {
 	okList(c, items)
 }
 
-// ---------- packs / license / handoff / system ----------
-
-func (a *API) handleListPacks(c *gin.Context) {
-	items, err := a.pack.List(c.Request.Context(), principal(c).TenantID)
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	okList(c, items)
-}
-
-func (a *API) handleInstallPack(c *gin.Context, upgrade bool) {
-	var in struct {
-		ManifestYAML string            `json:"manifest_yaml"`
-		Files        map[string]string `json:"files"`
-		Signature    string            `json:"signature"`
-	}
-	if !bind(c, &in) {
-		return
-	}
-	p := principal(c)
-	if err := a.id.RequireTenantAdmin(c.Request.Context(), p); err != nil {
-		a.fail(c, err)
-		return
-	}
-	res, err := a.pack.Install(c.Request.Context(), p.TenantID, in.ManifestYAML, in.Files, in.Signature, upgrade)
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	a.audit(c, "pack.install", "pack", res.Key, "ok", map[string]any{"version": res.Version, "callables": res.Callables})
-	c.JSON(201, res)
-}
-
-func (a *API) handleUpgradePack(c *gin.Context) {
-	a.handleInstallPack(c, true)
-}
-
-func (a *API) handleRollbackPack(c *gin.Context) {
-	p := principal(c)
-	if err := a.id.RequireTenantAdmin(c.Request.Context(), p); err != nil {
-		a.fail(c, err)
-		return
-	}
-	res, err := a.pack.Rollback(c.Request.Context(), p.TenantID, c.Param("key"))
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	a.audit(c, "pack.rollback", "pack", res.Key, "ok", map[string]any{"version": res.Version})
-	c.JSON(200, res)
-}
+// ---------- license / handoff / system ----------
 
 func (a *API) handleActivateLicense(c *gin.Context) {
 	var in struct {

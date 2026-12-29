@@ -147,3 +147,75 @@ func List(ctx context.Context, st *store.Store, runID uuid.UUID, afterSeq int) (
 	}
 	return out, rows.Err()
 }
+
+// Delta is an ephemeral stream event (e.g. model token delta) fanned out in-process only.
+// Deltas are intentionally not persisted to run_events: the final message is persisted once
+// as message.completed, and persisting every token would bloat the hash-chained event log.
+type Delta struct {
+	Type string         `json:"type"`
+	Data map[string]any `json:"data"`
+	TS   string         `json:"ts"`
+}
+
+// Hub is an in-process pub/sub keyed by run ID for ephemeral deltas.
+type Hub struct {
+	mu   sync.RWMutex
+	subs map[uuid.UUID]map[chan Delta]struct{}
+}
+
+// DefaultHub is shared by the agent runtime (publisher) and SSE endpoints (subscribers).
+var DefaultHub = NewHub()
+
+func NewHub() *Hub { return &Hub{subs: map[uuid.UUID]map[chan Delta]struct{}{}} }
+
+// Subscribe returns a buffered channel of deltas for a run and an unsubscribe function.
+func (h *Hub) Subscribe(runID uuid.UUID) (<-chan Delta, func()) {
+	ch := make(chan Delta, 256)
+	h.mu.Lock()
+	if h.subs[runID] == nil {
+		h.subs[runID] = map[chan Delta]struct{}{}
+	}
+	h.subs[runID][ch] = struct{}{}
+	h.mu.Unlock()
+	cancel := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		m, ok := h.subs[runID]
+		if !ok {
+			return
+		}
+		if _, exists := m[ch]; exists {
+			delete(m, ch)
+			close(ch)
+		}
+		if len(m) == 0 {
+			delete(h.subs, runID)
+		}
+	}
+	return ch, cancel
+}
+
+// Publish fans out one delta without blocking; slow subscribers drop rather than stall the run.
+func (h *Hub) Publish(runID uuid.UUID, typ string, data map[string]any) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	subs := h.subs[runID]
+	if len(subs) == 0 {
+		return
+	}
+	d := Delta{Type: typ, Data: data, TS: time.Now().UTC().Format(time.RFC3339Nano)}
+	for ch := range subs {
+		select {
+		case ch <- d:
+		default:
+		}
+	}
+}
+
+// Delta publishes an ephemeral event for this emitter's run (no database write).
+func (e *Emitter) Delta(typ string, data map[string]any) {
+	if e == nil {
+		return
+	}
+	DefaultHub.Publish(e.runID, typ, data)
+}

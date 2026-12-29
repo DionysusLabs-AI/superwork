@@ -1,0 +1,22 @@
+.bd-stat-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.bd-kpi { flex: 1; min-width: 110px; border: 1px solid var(--border-light); background: #fafbfe; border-radius: 8px; padding: 10px 12px; }
+.bd-kpi .v { font-size: 20px; font-weight: 700; line-height: 26px; color: var(--ink); }
+.bd-kpi .v.brand { color: var(--brand); }
+.bd-kpi .l { font-size: 12px; color: var(--ink-3); }
+.bd-formula { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); background: #fff8ec; border: 1px solid #f3e2c2; border-radius: 7px; padding: 8px 10px; line-height: 19px; }
+.bd-upload-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+.bd-upload-row .field { margin-bottom: 0; flex: 1; min-width: 150px; }
+.bd-upload-file { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 1px dashed #c8d4e6; border-radius: 6px; background: #fafcff; cursor: pointer; font-size: 12.5px; color: var(--ink-2); flex: 1; min-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bd-upload-file:hover { border-color: var(--brand); }
+.bd-upload-file input { display: none; }
+.bd-lot-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.bd-rank { display: inline-flex; width: 24px; height: 24px; border-radius: 6px; background: #f1f5f9; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.bd-rank.top { background: var(--brand-light); color: var(--brand); }
+.bd-invalid td { color: var(--ink-3); background: #fafbfc; }
+
+/* 新建项目 / 新建标段 弹窗 */
+.bd-modal-backdrop { position: fixed; inset: 0; z-index: 200; background: rgba(15,23,42,.42); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.bd-modal { width: min(520px, 100%); background: #fff; border-radius: 10px; box-shadow: 0 18px 48px rgba(15,35,70,.22); overflow: hidden; }
+.bd-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 6px; }
+.bd-modal-body { padding: 8px 20px 2px; max-height: 65vh; overflow-y: auto; }
+.bd-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 18px; }

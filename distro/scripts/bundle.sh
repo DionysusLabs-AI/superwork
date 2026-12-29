@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 生成离线交付 bundle：镜像 tar.gz + compose + 脚本 + packs + SBOM + manifest + checksums。
+# 生成离线交付 bundle：镜像 tar.gz + compose + 脚本 + SBOM + manifest + checksums。
 # 用法：bash distro/scripts/bundle.sh [--manifest-only]
 #   --manifest-only 跳过 docker save（用于校验 manifest/checksums 生成逻辑，产物不含镜像）
 set -euo pipefail
@@ -12,6 +12,7 @@ MANIFEST_ONLY=false
 
 IMAGES=(
   "superwork/superwork:$VERSION"
+  "superwork/plugin-daemon:$VERSION"
   "superwork/docengine:$VERSION"
   "pgvector/pgvector:pg16"
   "valkey/valkey:8-alpine"
@@ -19,10 +20,9 @@ IMAGES=(
 )
 
 rm -rf "$OUT"
-mkdir -p "$OUT/images" "$OUT/compose" "$OUT/scripts" "$OUT/packs" "$OUT/licenses"
+mkdir -p "$OUT/images" "$OUT/compose" "$OUT/scripts" "$OUT/licenses"
 cp "$ROOT_DIR/distro/compose/docker-compose.yml" "$ROOT_DIR/distro/compose/.env.example" "$ROOT_DIR/distro/compose/pg.Dockerfile" "$ROOT_DIR/distro/compose/seaweedfs-s3.json" "$OUT/compose/"
 cp "$ROOT_DIR"/distro/scripts/*.sh "$OUT/scripts/"
-cp -r "$ROOT_DIR/packs/." "$OUT/packs/"
 cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/NOTICE" "$OUT/licenses/"
 
 if [ "$MANIFEST_ONLY" = false ]; then
@@ -56,7 +56,7 @@ for line in open(os.path.join(root, "docengine", "requirements.txt"), encoding="
     if "==" in line:
         n, v = line.split("==", 1)
         add(n, v, "NOASSERTION", "python-package")
-for img in ["superwork/superwork", "superwork/docengine", "pgvector/pgvector", "valkey/valkey", "chrislusf/seaweedfs"]:
+for img in ["superwork/superwork", "superwork/plugin-daemon", "superwork/docengine", "pgvector/pgvector", "valkey/valkey", "chrislusf/seaweedfs"]:
     add(img, version if "superwork" in img else "pinned", "NOASSERTION", "container-image")
 bom = {
     "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
@@ -110,7 +110,7 @@ cat > "$OUT/README-offline.md" <<'EOF'
 4. 健康检查：`curl -fsS http://127.0.0.1:8080/readyz`
 5. 控制台：`http://127.0.0.1:8080`（初始管理员见 .env）
 
-说明：无需公网；默认 5 容器；模型可接内网 OpenAI 兼容服务或 `--profile model` 自备 vLLM；离线场景包位于 `packs/`。
+说明：无需公网；默认 6 容器（含插件守护进程 plugin-daemon，内置两个官方插件安装包）；模型可接内网 OpenAI 兼容服务或 `--profile model` 自备 vLLM；安装包可在插件管理页上传安装。
 EOF
 
 echo "[bundle] 完成：$OUT"

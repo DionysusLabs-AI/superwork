@@ -41,13 +41,16 @@ func (a *API) handleListDatasets(c *gin.Context) {
 
 func (a *API) handleCreateDataset(c *gin.Context) {
 	var in struct {
-		SpaceID        string         `json:"space_id"`
-		Name           string         `json:"name"`
-		Description    string         `json:"description"`
-		Classification int            `json:"classification"`
-		EmbeddingModel string         `json:"embedding_model"`
-		ChunkPolicy    map[string]any `json:"chunk_policy"`
-		Shared         bool           `json:"shared"`
+		SpaceID         string         `json:"space_id"`
+		Name            string         `json:"name"`
+		Description     string         `json:"description"`
+		Classification  int            `json:"classification"`
+		EmbeddingModel  string         `json:"embedding_model"`
+		ChunkPolicy     map[string]any `json:"chunk_policy"`
+		Shared          bool           `json:"shared"`
+		Visibility      string         `json:"visibility"`
+		OwnerDeptID     string         `json:"owner_dept_id"`
+		RetrievalPolicy map[string]any `json:"retrieval_policy"`
 	}
 	if !bind(c, &in) {
 		return
@@ -73,7 +76,16 @@ func (a *API) handleCreateDataset(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	ds, err := a.know.CreateDataset(c.Request.Context(), p.TenantID, spaceID, p.UserID, in.Name, in.Description, in.Classification, in.EmbeddingModel, in.ChunkPolicy, in.Shared)
+	var ownerDept *uuid.UUID
+	if strings.TrimSpace(in.OwnerDeptID) != "" {
+		if did, derr := uuid.Parse(strings.TrimSpace(in.OwnerDeptID)); derr == nil {
+			ownerDept = &did
+		}
+	}
+	if in.Visibility == "dept" && ownerDept == nil {
+		ownerDept = a.userPrimaryDept(c.Request.Context(), p.TenantID, p.UserID)
+	}
+	ds, err := a.know.CreateDataset(c.Request.Context(), p.TenantID, spaceID, p.UserID, in.Name, in.Description, in.Classification, in.EmbeddingModel, in.ChunkPolicy, in.Shared, in.Visibility, ownerDept, in.RetrievalPolicy)
 	if err != nil {
 		a.fail(c, err)
 		return
@@ -88,13 +100,18 @@ func (a *API) handleGetDataset(c *gin.Context) {
 		return
 	}
 	p := principal(c)
-	if err := a.auth.Check(c.Request.Context(), p, "reader", "dataset:"+id.String()); err != nil {
-		a.fail(c, err)
+	scope, serr := a.auth.Scope(c.Request.Context(), p)
+	if serr != nil {
+		a.fail(c, serr)
 		return
 	}
 	ds, err := a.know.GetDataset(c.Request.Context(), p.TenantID, id)
 	if err != nil {
 		a.fail(c, err)
+		return
+	}
+	if !knowledge.DatasetVisible(scope, ds) || ds.Classification > scope.ClassificationMax {
+		a.fail(c, apperr.New(apperr.CodeAuthzDenied, "无权访问该知识库"))
 		return
 	}
 	c.JSON(200, ds)
@@ -111,13 +128,17 @@ func (a *API) handleUpdateDataset(c *gin.Context) {
 		return
 	}
 	var in struct {
-		SpaceID        *string        `json:"space_id"`
-		Name           *string        `json:"name"`
-		Description    *string        `json:"description"`
-		Classification *int           `json:"classification"`
-		EmbeddingModel *string        `json:"embedding_model"`
-		ChunkPolicy    map[string]any `json:"chunk_policy"`
-		Shared         *bool          `json:"shared"`
+		SpaceID         *string        `json:"space_id"`
+		Name            *string        `json:"name"`
+		Description     *string        `json:"description"`
+		Classification  *int           `json:"classification"`
+		EmbeddingModel  *string        `json:"embedding_model"`
+		ChunkPolicy     map[string]any `json:"chunk_policy"`
+		Shared          *bool          `json:"shared"`
+		Enabled         *bool          `json:"enabled"`
+		Visibility      *string        `json:"visibility"`
+		OwnerDeptID     *string        `json:"owner_dept_id"`
+		RetrievalPolicy map[string]any `json:"retrieval_policy"`
 	}
 	if !bind(c, &in) {
 		return
@@ -128,12 +149,32 @@ func (a *API) handleUpdateDataset(c *gin.Context) {
 			spaceID = &sid
 		}
 	}
-	ds, err := a.know.UpdateDataset(c.Request.Context(), p.TenantID, id, spaceID, in.Name, in.Description, in.Classification, in.EmbeddingModel, in.ChunkPolicy, in.Shared)
+	var ownerDept *uuid.UUID
+	if in.OwnerDeptID != nil && strings.TrimSpace(*in.OwnerDeptID) != "" {
+		if did, derr := uuid.Parse(strings.TrimSpace(*in.OwnerDeptID)); derr == nil {
+			ownerDept = &did
+		}
+	}
+	if in.Visibility != nil && *in.Visibility == "dept" && ownerDept == nil {
+		if cur, gerr := a.know.GetDataset(c.Request.Context(), p.TenantID, id); gerr == nil {
+			ownerDept = cur.OwnerDeptID
+		}
+		if ownerDept == nil {
+			ownerDept = a.userPrimaryDept(c.Request.Context(), p.TenantID, p.UserID)
+		}
+	}
+	ds, err := a.know.UpdateDataset(c.Request.Context(), p.TenantID, id, spaceID, in.Name, in.Description, in.Classification, in.EmbeddingModel, in.ChunkPolicy, in.Shared, in.Visibility, ownerDept, in.RetrievalPolicy, in.Enabled)
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
 	a.audit(c, "dataset.update", "dataset", id.String(), "ok", nil)
+	if in.Classification != nil {
+		// 知识库密级下调后，关联的文档管理文件密级高于知识库的文档自动停用
+		_, _ = a.st.Pool.Exec(c.Request.Context(), `UPDATE documents d SET enabled=false, updated_at=now()
+			FROM drive_files f WHERE d.drive_file_id=f.id AND d.dataset_id=$1 AND d.deleted_at IS NULL
+			  AND d.enabled AND f.classification > $2`, id, *in.Classification)
+	}
 	c.JSON(200, ds)
 }
 
@@ -197,6 +238,60 @@ func (a *API) handleUploadDocument(c *gin.Context) {
 	}
 	a.audit(c, "document.upload", "document", doc.ID.String(), "ok", map[string]any{"filename": doc.Filename, "size": len(data), "dedup": dedup})
 	c.JSON(201, gin.H{"document": doc, "deduplicated": dedup})
+}
+
+// handleAttachDriveDocument links an existing 文档管理 file into the dataset (no copy).
+func (a *API) handleAttachDriveDocument(c *gin.Context) {
+	dsID, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		DriveFileID string `json:"drive_file_id"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	p := principal(c)
+	ctx := c.Request.Context()
+	if err := a.auth.Check(ctx, p, "writer", "dataset:"+dsID.String()); err != nil {
+		a.fail(c, err)
+		return
+	}
+	dfID, err := uuid.Parse(strings.TrimSpace(in.DriveFileID))
+	if err != nil {
+		a.fail(c, apperr.New(apperr.CodeValidation, "drive_file_id 非法"))
+		return
+	}
+	if _, err := a.know.GetDataset(ctx, p.TenantID, dsID); err != nil {
+		a.fail(c, err)
+		return
+	}
+	var spaceID uuid.UUID
+	var visibility string
+	var ownerDept, uploadedBy *uuid.UUID
+	var classification int
+	if err := a.st.Pool.QueryRow(ctx, `SELECT space_id,visibility,owner_dept_id,uploaded_by,classification FROM drive_files WHERE id=$1 AND tenant_id=$2`, dfID, p.TenantID).
+		Scan(&spaceID, &visibility, &ownerDept, &uploadedBy, &classification); err != nil {
+		a.fail(c, apperr.New(apperr.CodeNotFound, "文档不存在"))
+		return
+	}
+	scope, serr := a.auth.Scope(ctx, p)
+	if serr != nil {
+		a.fail(c, serr)
+		return
+	}
+	if !driveVisible(scope, visibility, ownerDept, uploadedBy, spaceID, "drive_file", dfID) || classification > scope.ClassificationMax {
+		a.fail(c, apperr.New(apperr.CodeAuthzDenied, "无权访问该文档"))
+		return
+	}
+	doc, already, err := a.know.AttachDriveDocument(ctx, p.TenantID, dsID, dfID, p.UserID)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "document.attach_drive", "document", doc.ID.String(), "ok", map[string]any{"drive_file_id": dfID.String(), "already_linked": already})
+	c.JSON(201, gin.H{"document": doc, "already_linked": already})
 }
 
 func guessMime(filename string) string {
@@ -266,7 +361,7 @@ func (a *API) handleListChunks(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.Query("limit"))
-	items, err := a.know.ListChunks(c.Request.Context(), p.TenantID, id, limit)
+	items, err := a.know.ListChunksFull(c.Request.Context(), p.TenantID, id, limit)
 	if err != nil {
 		a.fail(c, err)
 		return
@@ -606,8 +701,17 @@ func (a *API) handleArchiveApp(c *gin.Context) {
 }
 
 func (a *API) handleDeleteApp(c *gin.Context) {
-	// Deleting an app is implemented as archive-with-approval (doc: 应用删除/取消发布需审批).
-	a.handleArchiveApp(c)
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	p := principal(c)
+	if err := a.apps.DeleteApp(c.Request.Context(), p, id); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "app.delete", "app", id.String(), "ok", nil)
+	c.JSON(200, gin.H{"ok": true})
 }
 
 func (a *API) handleAppPublications(c *gin.Context) {
@@ -846,3 +950,171 @@ func (a *API) handleInstallTemplate(c *gin.Context) {
 }
 
 var _ = multipart.ErrMessageTooLarge
+
+func (a *API) chunkDocID(c *gin.Context) (uuid.UUID, bool) {
+	cid, ok := parseID(c, "id")
+	if !ok {
+		return uuid.Nil, false
+	}
+	var docID uuid.UUID
+	err := a.st.Pool.QueryRow(c.Request.Context(), `SELECT c.document_id FROM chunks c JOIN documents d ON d.id=c.document_id WHERE c.id=$1 AND d.tenant_id=$2`, cid, principal(c).TenantID).Scan(&docID)
+	if err != nil {
+		a.fail(c, apperr.New(apperr.CodeNotFound, "分块不存在"))
+		return uuid.Nil, false
+	}
+	p := principal(c)
+	if err := a.auth.Check(c.Request.Context(), p, "writer", "document:"+docID.String()); err != nil {
+		a.fail(c, err)
+		return uuid.Nil, false
+	}
+	return cid, true
+}
+
+func (a *API) handleUpdateChunk(c *gin.Context) {
+	cid, ok := a.chunkDocID(c)
+	if !ok {
+		return
+	}
+	var in struct {
+		Text    *string `json:"text"`
+		Enabled *bool   `json:"enabled"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	p := principal(c)
+	out, err := a.know.UpdateChunk(c.Request.Context(), p.TenantID, cid, in.Text, in.Enabled)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "chunk.update", "chunk", cid.String(), "ok", nil)
+	c.JSON(200, out)
+}
+
+func (a *API) handleDeleteChunk(c *gin.Context) {
+	cid, ok := a.chunkDocID(c)
+	if !ok {
+		return
+	}
+	p := principal(c)
+	if err := a.know.DeleteChunk(c.Request.Context(), p.TenantID, cid); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "chunk.delete", "chunk", cid.String(), "ok", nil)
+	c.JSON(200, gin.H{"ok": true})
+}
+
+func (a *API) handleAddChunk(c *gin.Context) {
+	docID, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Text     string `json:"text"`
+		PageFrom int    `json:"page_from"`
+		PageTo   int    `json:"page_to"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	p := principal(c)
+	if err := a.auth.Check(c.Request.Context(), p, "writer", "document:"+docID.String()); err != nil {
+		a.fail(c, err)
+		return
+	}
+	out, err := a.know.AddChunk(c.Request.Context(), p.TenantID, docID, in.Text, in.PageFrom, in.PageTo)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "chunk.add", "document", docID.String(), "ok", nil)
+	c.JSON(201, out)
+}
+
+func (a *API) handleReindexDocument(c *gin.Context) {
+	docID, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	p := principal(c)
+	if err := a.auth.Check(c.Request.Context(), p, "writer", "document:"+docID.String()); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if a.rejectManagedDocument(c, docID, "该文档由文档管理统一管理，请在文档管理中上传新版本以重新同步") {
+		return
+	}
+	if err := a.know.ReindexDocument(c.Request.Context(), p.TenantID, docID); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "document.reindex", "document", docID.String(), "ok", nil)
+	c.JSON(200, gin.H{"ok": true})
+}
+
+func (a *API) handleUpdateDocument(c *gin.Context) {
+	docID, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	if in.Enabled == nil {
+		a.fail(c, apperr.New(apperr.CodeValidation, "缺少 enabled"))
+		return
+	}
+	p := principal(c)
+	if err := a.auth.Check(c.Request.Context(), p, "writer", "document:"+docID.String()); err != nil {
+		a.fail(c, err)
+		return
+	}
+	if a.rejectManagedDocument(c, docID, "该文档由文档管理统一管理，请在文档管理中启停") {
+		return
+	}
+	if err := a.know.SetDocumentEnabled(c.Request.Context(), p.TenantID, docID, *in.Enabled); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "document.update", "document", docID.String(), "ok", map[string]any{"enabled": *in.Enabled})
+	c.JSON(200, gin.H{"ok": true})
+}
+
+// rejectManagedDocument responds with 409 and returns true when the document is linked to a
+// 文档管理 file (its lifecycle follows the drive file, not the knowledge dataset).
+func (a *API) rejectManagedDocument(c *gin.Context, docID uuid.UUID, msg string) bool {
+	var driveID *uuid.UUID
+	if err := a.st.Pool.QueryRow(c.Request.Context(), `SELECT drive_file_id FROM documents WHERE id=$1 AND tenant_id=$2 AND deleted_at IS NULL`, docID, principal(c).TenantID).Scan(&driveID); err != nil {
+		a.fail(c, apperr.New(apperr.CodeNotFound, "文档不存在"))
+		return true
+	}
+	if driveID != nil {
+		a.fail(c, apperr.New(apperr.CodeConflict, msg))
+		return true
+	}
+	return false
+}
+
+func (a *API) handleReindexDataset(c *gin.Context) {
+	dsID, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	p := principal(c)
+	if err := a.auth.Check(c.Request.Context(), p, "writer", "dataset:"+dsID.String()); err != nil {
+		a.fail(c, err)
+		return
+	}
+	n, err := a.know.ReindexDataset(c.Request.Context(), p.TenantID, dsID)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "dataset.reindex", "dataset", dsID.String(), "ok", map[string]any{"documents": n})
+	c.JSON(200, gin.H{"ok": true, "documents": n})
+}

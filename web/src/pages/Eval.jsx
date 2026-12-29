@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, listOf } from '../api'
-import { Alert, Badge, Field, Json, StatusBadge, toast } from '../ui'
+import { Alert, Badge, Field, Json, StatusBadge, toast, Select } from '../ui'
 
 export default function Eval() {
   const qc = useQueryClient()
@@ -56,7 +56,7 @@ export default function Eval() {
           <div className="card-title">新建评测集</div>
           <Field label="名称"><input className="input" value={setForm.name} onChange={(e) => setSetForm({ ...setForm, name: e.target.value })} /></Field>
           <Field label="描述"><input className="input" value={setForm.description} onChange={(e) => setSetForm({ ...setForm, description: e.target.value })} /></Field>
-          <Field label="用例（JSON 数组）" hint='支持断言类型：contains / not_contains / equals / json_path_equals / cited_doc / tool_called / no_forbidden_tool / latency_lt / llm_judge'>
+          <Field label="用例（JSON 数组）" hint='支持断言类型：contains / not_contains / equals / json_path_equals / cited_doc / tool_called / tool_sequence（按顺序调用，如 "builtin://knowledge_search,agent://x"）/ no_forbidden_tool / latency_lt / llm_judge'>
             <textarea className="input mono" rows={7} value={setForm.cases} onChange={(e) => setSetForm({ ...setForm, cases: e.target.value })} />
           </Field>
           <button className="btn btn-primary" onClick={createSet}>创建评测集</button>
@@ -68,7 +68,7 @@ export default function Eval() {
         <div className="card">
           <div className="card-title">新建评估器</div>
           <Field label="名称"><input className="input" value={evForm.name} onChange={(e) => setEvForm({ ...evForm, name: e.target.value })} /></Field>
-          <Field label="类型"><select className="input" value={evForm.kind} onChange={(e) => setEvForm({ ...evForm, kind: e.target.value })}><option value="rule">规则（rule）</option><option value="llm_judge">LLM 裁判（llm_judge）</option><option value="retrieval">检索（retrieval）</option></select></Field>
+          <Field label="类型"><Select className="input" value={evForm.kind} onChange={(e) => setEvForm({ ...evForm, kind: e.target.value })}><option value="rule">规则（rule）</option><option value="llm_judge">LLM 裁判（llm_judge）</option><option value="retrieval">检索（retrieval）</option></Select></Field>
           <Field label="配置（JSON，可带额外 assertions）"><textarea className="input mono" rows={5} value={evForm.config} onChange={(e) => setEvForm({ ...evForm, config: e.target.value })} /></Field>
           <button className="btn btn-primary" onClick={createEv}>创建评估器</button>
           <div style={{ marginTop: 12 }}>
@@ -82,16 +82,16 @@ export default function Eval() {
         <div className="form-row">
           <Field label="任务名称"><input className="input" value={taskForm.name} onChange={(e) => setTaskForm({ ...taskForm, name: e.target.value })} /></Field>
           <Field label="评测集">
-            <select className="input" value={taskForm.set_id} onChange={(e) => setTaskForm({ ...taskForm, set_id: e.target.value })}>
+            <Select className="input" value={taskForm.set_id} onChange={(e) => setTaskForm({ ...taskForm, set_id: e.target.value })}>
               <option value="">请选择</option>
               {listOf(sets.data).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            </Select>
           </Field>
           <Field label="目标 callable">
-            <select className="input" value={taskForm.target_callable_ref} onChange={(e) => setTaskForm({ ...taskForm, target_callable_ref: e.target.value })}>
+            <Select className="input" value={taskForm.target_callable_ref} onChange={(e) => setTaskForm({ ...taskForm, target_callable_ref: e.target.value })}>
               <option value="">选择模型/工作流/Agent</option>
               {listOf(callables.data).map((c) => <option key={c.id} value={c.ref}>{c.ref}（v{c.current_version}）</option>)}
-            </select>
+            </Select>
           </Field>
           <div style={{ display: 'flex', alignItems: 'flex-end' }}><button className="btn btn-primary" onClick={createTask}>创建任务</button></div>
         </div>

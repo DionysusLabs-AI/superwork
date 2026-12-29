@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="site/assets/superwork-logo.svg" width="88" height="88" alt="SuperWork logo">
+
 # SuperWork
 
 **开放的企业级 Agent 平台** —— 开源自托管，把模型、知识、工具、流程和权限收进一个你完全掌控的系统。
@@ -52,7 +54,8 @@ SuperWork（超级工坊）是一个**完全开源、可离线部署的企业级
 - 数据集支持空间边界、密级、可见范围（space / tenant / dept / private）+ 部门/角色/用户授权。
 - 分块策略：general / parent_child / table / qa；检索支持向量（pgvector HNSW）+ 中文全文 + RRF + 可选 rerank。
 - 文档引擎 `docengine`（Python FastAPI）：解析 PDF / DOCX / XLSX / PPTX / HTML / MD，渲染 docx / pptx / xlsx / 公文，可选 PaddleOCR。
-- 档案云盘：目录树、标签密级、全文预览、检索下载。
+- 文档管理：目录树、标签密级、版本历史、全文预览与检索下载；作为唯一文件来源，上传新版本自动同步关联知识库文档（共享同一 S3 对象，不重复存储）。
+- 知识库与文档管理联动：上传自动归档、从文档管理选择关联（1 个文档可被多个知识库引用）、停用与密级联动、删除引用检查与级联。
 
 ### 企业治理
 - 身份：JWT / API Key，租户 / 用户 / 空间 / 成员，内网 SMTP 自助找回密码。
@@ -66,6 +69,7 @@ SuperWork（超级工坊）是一个**完全开源、可离线部署的企业级
 ### 插件生态
 - 代码优先插件 + `plugin-daemon` 守护进程：管理员在网页上传 `.swpkg`，按需启动隔离工作进程，统一路由 `/rt/<key>/...`。
 - 内核提供插件数据网关、同源 iframe 托管、Plugin SDK（模型、文档、对象存储、报告渲染、审计）。
+- 市场插件：`install.sh` 默认信任 SuperWork 市场签名公钥（自动追加进 `PLUGIN_SIGNING_PUBKEY`，`PLUGIN_TRUST_MARKET=0` 可关闭），下载 `.swpkg` 后在控制台「插件管理 → 安装插件」上传即可。
 - 内置官方插件：
   - **contract-review（合同审查）**：9 维度并行审查、证据锚定、逐项处置、Word 报告。
   - **bidding（招投标）**：招标 7 维度 / 投标 5 维度审查、清标评分确定性复算、Excel 导出。

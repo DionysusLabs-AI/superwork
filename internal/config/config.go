@@ -39,11 +39,19 @@ type Config struct {
 	InstanceID            string
 	DevMode               bool
 	DataDir               string
-	PacksDir              string
+	PluginToken           string
+	PluginDaemonURL       string
 	EnableBash            bool
 	ApprovalEscalateAfter time.Duration
 	SandboxURL            string
 	SandboxToken          string
+	// SMTP（内网邮件服务）：配置后支持员工邮箱验证码自助重置密码；未配置时回退管理员审批
+	SMTPHost string
+	SMTPPort int
+	SMTPUser string
+	SMTPPass string
+	SMTPFrom string
+	SMTPTLS  string // none | starttls | tls
 }
 
 func env(key, def string) string {
@@ -103,11 +111,18 @@ func Load() (*Config, error) {
 		InstanceID:            env("SUPERWORK_INSTANCE_ID", "superwork-1"),
 		DevMode:               envBool("SUPERWORK_DEV_MODE", false),
 		DataDir:               env("SUPERWORK_DATA_DIR", "/data"),
-		PacksDir:              env("SUPERWORK_PACKS_DIR", "./packs"),
+		PluginToken:           env("SUPERWORK_PLUGIN_TOKEN", "superwork-plugin-token"),
+		PluginDaemonURL:       env("PLUGIN_DAEMON_URL", "http://plugin-daemon:8300"),
 		EnableBash:            envBool("SUPERWORK_ENABLE_BASH", true),
 		ApprovalEscalateAfter: time.Duration(envInt("SUPERWORK_APPROVAL_ESCALATE_MIN", 30)) * time.Minute,
 		SandboxURL:            strings.TrimRight(env("SANDBOX_URL", ""), "/"),
 		SandboxToken:          env("SANDBOX_TOKEN", "superwork-sandbox-token"),
+		SMTPHost:              env("SUPERWORK_SMTP_HOST", env("SMTP_HOST", "")),
+		SMTPPort:              envInt("SUPERWORK_SMTP_PORT", envInt("SMTP_PORT", 25)),
+		SMTPUser:              env("SUPERWORK_SMTP_USER", env("SMTP_USER", "")),
+		SMTPPass:              env("SUPERWORK_SMTP_PASS", env("SMTP_PASS", "")),
+		SMTPFrom:              env("SUPERWORK_SMTP_FROM", env("SMTP_FROM", "")),
+		SMTPTLS:               strings.ToLower(env("SUPERWORK_SMTP_TLS", env("SMTP_TLS", "none"))),
 	}
 	if raw := strings.TrimSpace(os.Getenv("HTTP_ALLOWLIST")); raw != "" {
 		for _, h := range strings.Split(raw, ",") {

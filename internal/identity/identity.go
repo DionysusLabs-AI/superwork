@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -293,8 +294,8 @@ func (s *Service) AddSpaceMember(ctx context.Context, p *Principal, spaceID, use
 	if err := s.RequireTenantAdmin(ctx, p); err != nil {
 		return err
 	}
-	if role != "admin" && role != "editor" && role != "viewer" {
-		return apperr.New(apperr.CodeValidation, "非法空间角色")
+	if role != "admin" && role != "editor" && role != "member" && role != "viewer" {
+		return apperr.New(apperr.CodeValidation, "非法空间角色（admin / editor / member / viewer）")
 	}
 	var tenantID uuid.UUID
 	if err := s.st.Pool.QueryRow(ctx, `SELECT tenant_id FROM spaces WHERE id=$1`, spaceID).Scan(&tenantID); err != nil {
@@ -373,3 +374,268 @@ func (s *Service) ListSpaceMembers(ctx context.Context, p *Principal, spaceID uu
 }
 
 var ErrNotFound = errors.New("not found")
+
+// ---------- account management ----------
+
+type PasswordResetRequest struct {
+	ID          uuid.UUID  `json:"id"`
+	UserID      uuid.UUID  `json:"user_id"`
+	Email       string     `json:"email"`
+	DisplayName string     `json:"display_name"`
+	Note        string     `json:"note"`
+	Status      string     `json:"status"`
+	RequestedAt time.Time  `json:"requested_at"`
+	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
+	ResolvedBy  string     `json:"resolved_by,omitempty"`
+	ResolveNote string     `json:"resolve_note,omitempty"`
+}
+
+// RequestPasswordReset records a forgot-password request for tenant admins.
+// Unknown or disabled emails are silently ignored to avoid account enumeration.
+func (s *Service) RequestPasswordReset(ctx context.Context, email, note string) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return apperr.New(apperr.CodeValidation, "请输入邮箱")
+	}
+	note = strings.TrimSpace(note)
+	if len([]rune(note)) > 200 {
+		note = string([]rune(note)[:200])
+	}
+	var uid uuid.UUID
+	err := s.st.Pool.QueryRow(ctx, `SELECT id FROM users WHERE lower(email)=$1 AND status='active'`, email).Scan(&uid)
+	if store.IsNoRows(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var existing uuid.UUID
+	_ = s.st.Pool.QueryRow(ctx, `SELECT id FROM password_reset_requests WHERE user_id=$1 AND status='pending' ORDER BY requested_at DESC LIMIT 1`, uid).Scan(&existing)
+	if existing != uuid.Nil {
+		_, err = s.st.Pool.Exec(ctx, `UPDATE password_reset_requests SET note=$2, requested_at=now() WHERE id=$1`, existing, note)
+		return err
+	}
+	_, err = s.st.Pool.Exec(ctx, `INSERT INTO password_reset_requests(user_id,email,note) VALUES ($1,$2,$3)`, uid, email, note)
+	return err
+}
+
+// ListPasswordResetRequests lists reset requests for users in the admin's tenant.
+func (s *Service) ListPasswordResetRequests(ctx context.Context, p *Principal) ([]PasswordResetRequest, error) {
+	if err := s.RequireTenantAdmin(ctx, p); err != nil {
+		return nil, err
+	}
+	rows, err := s.st.Pool.Query(ctx, `
+		SELECT r.id, r.user_id, u.email, u.display_name, r.note, r.status, r.requested_at,
+		       r.resolved_at, COALESCE(rb.email, ''), r.resolve_note
+		FROM password_reset_requests r
+		JOIN users u ON u.id = r.user_id
+		JOIN memberships m ON m.user_id = u.id AND m.tenant_id = $1
+		LEFT JOIN users rb ON rb.id = r.resolved_by
+		ORDER BY (r.status = 'pending') DESC, r.requested_at DESC
+		LIMIT 100`, p.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PasswordResetRequest{}
+	for rows.Next() {
+		var r PasswordResetRequest
+		if err := rows.Scan(&r.ID, &r.UserID, &r.Email, &r.DisplayName, &r.Note, &r.Status, &r.RequestedAt, &r.ResolvedAt, &r.ResolvedBy, &r.ResolveNote); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ResolvePasswordReset handles a pending forgot-password request.
+// action=reset sets the user's password to newPassword; action=reject closes the request.
+func (s *Service) ResolvePasswordReset(ctx context.Context, p *Principal, reqID uuid.UUID, action, newPassword, note string) error {
+	if err := s.RequireTenantAdmin(ctx, p); err != nil {
+		return err
+	}
+	var userID uuid.UUID
+	var status string
+	err := s.st.Pool.QueryRow(ctx, `
+		SELECT r.user_id, r.status FROM password_reset_requests r
+		JOIN memberships m ON m.user_id = r.user_id AND m.tenant_id = $2
+		WHERE r.id = $1`, reqID, p.TenantID).Scan(&userID, &status)
+	if store.IsNoRows(err) {
+		return apperr.New(apperr.CodeNotFound, "重置申请不存在")
+	}
+	if err != nil {
+		return err
+	}
+	if status != "pending" {
+		return apperr.New(apperr.CodeValidation, "该申请已处理")
+	}
+	note = strings.TrimSpace(note)
+	if len([]rune(note)) > 200 {
+		note = string([]rune(note)[:200])
+	}
+	if action == "reject" {
+		_, err = s.st.Pool.Exec(ctx, `UPDATE password_reset_requests SET status='rejected', resolved_by=$2, resolved_at=now(), resolve_note=$3 WHERE id=$1`, reqID, p.UserID, note)
+		return err
+	}
+	if action != "reset" && action != "approve" {
+		return apperr.New(apperr.CodeValidation, "非法操作，仅支持 reset / reject")
+	}
+	if len(newPassword) < 8 {
+		return apperr.New(apperr.CodeValidation, "新密码至少 8 位")
+	}
+	pwHash, err := hashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	return s.st.Tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, userID, pwHash); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE password_reset_requests SET status='resolved', resolved_by=$2, resolved_at=now(), resolve_note=$3 WHERE id=$1`, reqID, p.UserID, note); err != nil {
+			return err
+		}
+		// 同一用户其它待处理申请一并关闭
+		_, err := tx.Exec(ctx, `UPDATE password_reset_requests SET status='resolved', resolved_by=$2, resolved_at=now(), resolve_note='已重置密码' WHERE user_id=$1 AND status='pending'`, userID, p.UserID)
+		return err
+	})
+}
+
+// AdminResetPassword lets a tenant admin set a new password for a user in their tenant.
+func (s *Service) AdminResetPassword(ctx context.Context, p *Principal, userID uuid.UUID, newPassword string) error {
+	if err := s.RequireTenantAdmin(ctx, p); err != nil {
+		return err
+	}
+	if len(newPassword) < 8 {
+		return apperr.New(apperr.CodeValidation, "新密码至少 8 位")
+	}
+	var exists bool
+	if err := s.st.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM memberships WHERE tenant_id=$1 AND user_id=$2)`, p.TenantID, userID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return apperr.New(apperr.CodeNotFound, "用户不存在")
+	}
+	pwHash, err := hashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	return s.st.Tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, userID, pwHash); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE password_reset_requests SET status='resolved', resolved_by=$2, resolved_at=now(), resolve_note='管理员重置密码' WHERE user_id=$1 AND status='pending'`, userID, p.UserID)
+		return err
+	})
+}
+
+// ChangePassword verifies the current password and updates it for the signed-in user.
+func (s *Service) ChangePassword(ctx context.Context, p *Principal, oldPassword, newPassword string) error {
+	if len(newPassword) < 8 {
+		return apperr.New(apperr.CodeValidation, "新密码至少 8 位")
+	}
+	if newPassword == oldPassword {
+		return apperr.New(apperr.CodeValidation, "新密码不能与当前密码相同")
+	}
+	var pwHash string
+	if err := s.st.Pool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id=$1`, p.UserID).Scan(&pwHash); err != nil {
+		if store.IsNoRows(err) {
+			return apperr.New(apperr.CodeNotFound, "用户不存在")
+		}
+		return err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(pwHash), []byte(oldPassword)) != nil {
+		return apperr.New(apperr.CodeValidation, "当前密码不正确")
+	}
+	next, err := hashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	_, err = s.st.Pool.Exec(ctx, `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, p.UserID, next)
+	return err
+}
+
+// ---------- self-service password reset (email code) ----------
+
+func resetCodeHash(email, code string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email)) + ":" + strings.TrimSpace(code)))
+	return hex.EncodeToString(sum[:])
+}
+
+// CreatePasswordResetCode generates a 6-digit one-time code for an active user.
+// Unknown or disabled emails return ("", "", nil) so callers can keep the response generic.
+func (s *Service) CreatePasswordResetCode(ctx context.Context, email string) (name, code string, err error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return "", "", apperr.New(apperr.CodeValidation, "请输入邮箱")
+	}
+	var uid uuid.UUID
+	err = s.st.Pool.QueryRow(ctx, `SELECT id, display_name FROM users WHERE lower(email)=$1 AND status='active'`, email).Scan(&uid, &name)
+	if store.IsNoRows(err) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return "", "", err
+	}
+	code = fmt.Sprintf("%06d", n.Int64())
+	// 旧验证码全部作废
+	_, _ = s.st.Pool.Exec(ctx, `UPDATE password_reset_codes SET used_at=now() WHERE user_id=$1 AND used_at IS NULL`, uid)
+	_, err = s.st.Pool.Exec(ctx, `INSERT INTO password_reset_codes(user_id,email,code_hash,expires_at) VALUES ($1,$2,$3,now()+interval '10 minutes')`, uid, email, resetCodeHash(email, code))
+	return name, code, err
+}
+
+// ResetPasswordWithCode verifies the latest email code and sets a new password.
+func (s *Service) ResetPasswordWithCode(ctx context.Context, email, code, newPassword string) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	code = strings.TrimSpace(code)
+	if email == "" || code == "" {
+		return apperr.New(apperr.CodeValidation, "请输入邮箱和验证码")
+	}
+	if len(newPassword) < 8 {
+		return apperr.New(apperr.CodeValidation, "新密码至少 8 位")
+	}
+	var uid uuid.UUID
+	err := s.st.Pool.QueryRow(ctx, `SELECT id FROM users WHERE lower(email)=$1 AND status='active'`, email).Scan(&uid)
+	if store.IsNoRows(err) {
+		return apperr.New(apperr.CodeValidation, "验证码不正确或已过期")
+	}
+	if err != nil {
+		return err
+	}
+	var cid uuid.UUID
+	var hash string
+	var attempts int
+	var expired, used bool
+	err = s.st.Pool.QueryRow(ctx, `SELECT id, code_hash, attempts, (expires_at < now()), (used_at IS NOT NULL) FROM password_reset_codes WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1`, uid).
+		Scan(&cid, &hash, &attempts, &expired, &used)
+	if store.IsNoRows(err) {
+		return apperr.New(apperr.CodeValidation, "验证码不正确或已过期，请重新获取")
+	}
+	if err != nil {
+		return err
+	}
+	if used || expired || attempts >= 5 {
+		return apperr.New(apperr.CodeValidation, "验证码不正确或已过期，请重新获取")
+	}
+	if hash != resetCodeHash(email, code) {
+		_, _ = s.st.Pool.Exec(ctx, `UPDATE password_reset_codes SET attempts=attempts+1 WHERE id=$1`, cid)
+		return apperr.New(apperr.CodeValidation, "验证码不正确或已过期")
+	}
+	pwHash, err := hashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	return s.st.Tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, uid, pwHash); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE password_reset_codes SET used_at=now() WHERE id=$1`, cid); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE password_reset_requests SET status='resolved', resolved_at=now(), resolve_note='用户通过邮箱验证码自助重置' WHERE user_id=$1 AND status='pending'`, uid)
+		return err
+	})
+}

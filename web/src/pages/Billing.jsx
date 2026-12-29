@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, fmtNum, fmtTime, listOf } from '../api'
-import { Alert, Badge, Field, toast } from '../ui'
+import { Alert, Badge, Field, toast, Select } from '../ui'
 import Icon from '../icons'
 
 const PERIOD_LABEL = { day: '按日', month: '按月' }
@@ -55,9 +55,9 @@ export default function Billing() {
         <div className="card">
           <div className="row-between" style={{ marginBottom: 10 }}>
             <div className="card-title" style={{ margin: 0 }}>用量明细</div>
-            <select className="input" style={{ width: 140, height: 28 }} value={by} onChange={(e) => setBy(e.target.value)}>
+            <Select className="input" style={{ width: 140, height: 28 }} value={by} onChange={(e) => setBy(e.target.value)}>
               <option value="kind">按类型</option><option value="space">按空间</option><option value="app">按应用</option><option value="model">按模型</option><option value="user">按用户</option><option value="day">按日期</option>
-            </select>
+            </Select>
           </div>
           {listOf(summaryQ.data).length === 0 ? <div className="empty">暂无用量数据</div> : (
             <div className="table-wrap">
@@ -95,7 +95,7 @@ export default function Billing() {
             </div>
             <div className="section-title">新增 / 更新月度或日度限额</div>
             <div className="form-row">
-              <Field label="周期"><select className="input" value={period} onChange={(e) => setPeriod(e.target.value)}><option value="month">按月</option><option value="day">按日</option></select></Field>
+              <Field label="周期"><Select className="input" value={period} onChange={(e) => setPeriod(e.target.value)}><option value="month">按月</option><option value="day">按日</option></Select></Field>
               <Field label="Token 上限（max_tokens）"><input className="input" type="number" value={limits.max_tokens} onChange={(e) => setLimits({ ...limits, max_tokens: e.target.value })} placeholder="如 5000000" /></Field>
               <Field label="运行次数上限（max_runs）"><input className="input" type="number" value={limits.max_runs} onChange={(e) => setLimits({ ...limits, max_runs: e.target.value })} placeholder="如 10000" /></Field>
             </div>

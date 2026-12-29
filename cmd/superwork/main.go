@@ -33,7 +33,7 @@ import (
 	"superwork/internal/license"
 	"superwork/internal/modelgw"
 	"superwork/internal/objstore"
-	"superwork/internal/pack"
+	"superwork/internal/plugins"
 	"superwork/internal/quota"
 	"superwork/internal/registry"
 	"superwork/internal/resources"
@@ -109,7 +109,7 @@ func main() {
 	svc := &callable.Services{
 		St: st, Registry: regSvc, Authz: authzSvc, Approvals: apprSvc, Audit: audSvc, Quota: quotaSvc,
 		Model: mwSvc, Cred: credSvc, HTTPAllowlist: cfg.HTTPAllowlist, PublicURL: cfg.PublicURL, Breaker: callable.NewBreaker(),
-		Cache: cacheCli, Safety: safetySvc, Sandbox: sandboxSvc, Obj: objs,
+		Cache: cacheCli, Safety: safetySvc, Sandbox: sandboxSvc, Obj: objs, DocEngineURL: cfg.DocEngineURL,
 	}
 	svc.Knowledge = knowledge.New(st, mwSvc, objs, cfg.DocEngineURL)
 	invoker := &callable.Invoker{Svc: svc}
@@ -127,13 +127,15 @@ func main() {
 	runSvc.SetCapabilities(capSvc)
 	evalSvc := eval.New(st, regSvc, runSvc, mwSvc)
 	licSvc := license.New(st, cfg.RequireLicense)
-	packSvc := pack.New(st, regSvc)
+	pluginSvc := plugins.New(st, cfg)
 
 	api := httpapi.New(httpapi.Deps{
 		Cfg: cfg, St: st, ID: idSvc, Auth: authzSvc, Reg: regSvc, Runs: runSvc, Appr: apprSvc, Aud: audSvc,
-		Quota: quotaSvc, Model: mwSvc, Cred: credSvc, Know: svc.Knowledge, TC: tcSvc, Apps: appsSvc, Res: resSvc, Eval: evalSvc, Lic: licSvc, Pack: packSvc,
+		Quota: quotaSvc, Model: mwSvc, Cred: credSvc, Know: svc.Knowledge, TC: tcSvc, Apps: appsSvc, Res: resSvc, Eval: evalSvc, Lic: licSvc, Plugins: pluginSvc,
 		Cache: cacheCli, Safety: safetySvc, Obj: objs, Sandbox: sandboxSvc, Caps: capSvc,
 	})
+
+	pluginSvc.Start(rootCtx)
 
 	// 4) job worker (PG queue, FOR UPDATE SKIP LOCKED)
 	if err := jobs.ResetStale(rootCtx, st, cfg.InstanceID); err != nil {
@@ -153,6 +155,20 @@ func main() {
 			return nil
 		}
 		return svc.Knowledge.ProcessDocument(ctx, docID)
+	})
+	// kb.sync：文档管理上传新版本/回滚后，把关联知识库文档按当前版本重新物化并重建索引
+	worker.Handle("kb.sync", func(ctx context.Context, payload json.RawMessage) error {
+		var p struct {
+			DriveFileID string `json:"drive_file_id"`
+		}
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return nil
+		}
+		driveID, err := uuid.Parse(p.DriveFileID)
+		if err != nil {
+			return nil
+		}
+		return svc.Knowledge.SyncDriveFile(ctx, driveID)
 	})
 	if err := runSvc.RecoverOrphans(rootCtx); err != nil {
 		log.Printf("recover orphans: %v", err)

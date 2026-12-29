@@ -1,0 +1,12 @@
+key: bidding
+version: 1.0.0
+title: 招投标审核
+description: 按项目/标段管理招标与投标文件，逐项审查合规性与响应性，清标评分由代码确定性复算并导出报告。
+entrypoint: bin/plugin
+ui: ui
+permissions:
+  - llm.chat
+  - doc.parse
+  - doc.render
+  - storage
+  - audit

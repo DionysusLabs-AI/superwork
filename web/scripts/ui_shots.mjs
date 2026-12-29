@@ -41,7 +41,21 @@ async function api(pathname, token) {
 // Login page
 await goto('/login')
 await shot('01-login')
-await page.getByRole('button', { name: '登录' }).click()
+// 忘记密码流程
+const forgotLink = page.locator('.lv-card').getByRole('button', { name: /忘记密码/ }).first()
+if (await forgotLink.count()) {
+  await forgotLink.click(); await shot('01a-login-forgot')
+  const backBtn = page.locator('.lv-back').first()
+  if (await backBtn.count()) await backBtn.click()
+}
+// 登录（如输入框为空则填入默认管理员账号）
+const emailInput = page.locator('#login-email')
+if (await emailInput.count()) {
+  if (!(await emailInput.inputValue())) await emailInput.fill('admin@superwork.local')
+  const pwdInput = page.locator('#login-password')
+  if (!(await pwdInput.inputValue())) await pwdInput.fill('Admin@12345')
+}
+await page.getByRole('button', { name: /登\s*录/ }).first().click()
 await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 }).catch(() => {})
 await page.waitForLoadState('networkidle').catch(() => {})
 await shot('02-workbench', true)
@@ -147,7 +161,6 @@ await goto('/ops'); await shot('23-ops', true)
 await goto('/code'); await shot('23b-code-sandbox', true)
 await goto('/audit'); await shot('24-audit', true)
 await goto('/drive'); await shot('25-drive')
-await goto('/portal'); await shot('26-portal')
 
 // Interaction smoke: topbar popovers/modals
 await page.getByRole('button', { name: /API 接入/ }).first().click(); await page.waitForTimeout(500); await shot('27-api-modal')

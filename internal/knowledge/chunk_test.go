@@ -7,29 +7,11 @@ import (
 )
 
 func testIR() *parsedIR {
-	ir := &parsedIR{Markdown: "合同审查\n第一条 付款\n第二条 违约"}
-	ir.Pages = append(ir.Pages, struct {
-		Page   int    `json:"page"`
-		Text   string `json:"text"`
-		Blocks []struct {
-			Text string    `json:"text"`
-			BBox []float64 `json:"bbox"`
-		} `json:"blocks"`
-	}{Page: 1, Text: "合同审查\n第一条 付款\n第二条 违约"})
-	ir.Pages[0].Blocks = append(ir.Pages[0].Blocks,
-		struct {
-			Text string    `json:"text"`
-			BBox []float64 `json:"bbox"`
-		}{Text: "合同审查", BBox: []float64{1, 1, 100, 20}},
-		struct {
-			Text string    `json:"text"`
-			BBox []float64 `json:"bbox"`
-		}{Text: "第一条 付款期限为三十日，逾期按日万分之五支付违约金。", BBox: []float64{1, 30, 100, 60}},
-	)
-	ir.Tables = append(ir.Tables, struct {
-		Page     int    `json:"page"`
-		Markdown string `json:"markdown"`
-	}{Page: 1, Markdown: "| 条款 | 金额 |\n| --- | --- |\n| 付款 | 100 |\n| 违约 | 20 |"})
+	raw := `{"markdown":"合同审查\n第一条 付款\n第二条 违约","pages":[{"page":1,"text":"合同审查\n第一条 付款\n第二条 违约","width":595,"height":842,"blocks":[{"text":"合同审查","bbox":[1,1,100,20]},{"text":"第一条 付款期限为三十日，逾期按日万分之五支付违约金。","bbox":[1,30,100,60]}]}],"tables":[{"page":1,"markdown":"| 条款 | 金额 |\n| --- | --- |\n| 付款 | 100 |\n| 违约 | 20 |"}]}`
+	ir := &parsedIR{}
+	if err := json.Unmarshal([]byte(raw), ir); err != nil {
+		panic(err)
+	}
 	return ir
 }
 

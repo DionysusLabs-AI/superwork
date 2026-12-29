@@ -112,6 +112,7 @@ type Services struct {
 	Cache         *cache.Client
 	Safety        *safety.Service
 	Obj           *objstore.Store
+	DocEngineURL  string
 }
 
 type Invoker struct {
@@ -143,6 +144,10 @@ type RunContext struct {
 	AllowCode      bool
 	AllowClaw      bool
 	CodeInterpreter bool
+	// KnowledgeDatasets limits builtin://knowledge_search to datasets bound to the current app/agent.
+	KnowledgeDatasets []uuid.UUID
+	// MemoryStoreIDs are long-term memory stores bound to the current app/agent (builtin://memory_write target).
+	MemoryStoreIDs []uuid.UUID
 
 	mu        sync.Mutex
 	steps     int
@@ -245,9 +250,45 @@ func (rc *RunContext) Checkpoint() error {
 	return nil
 }
 
+// Fork returns an isolated RunContext for one parallel child invocation: its own call stack,
+// depth, builtin allowlist, loop detector, counters and state map. State and usage must be
+// merged back into the parent after the goroutine joins (single-threaded merge).
+func (rc *RunContext) Fork() *RunContext {
+	return &RunContext{
+		Ctx: rc.Ctx, RunID: rc.RunID, TenantID: rc.TenantID, SpaceID: rc.SpaceID, UserID: rc.UserID, TenantRole: rc.TenantRole,
+		AppID: rc.AppID, SessionID: rc.SessionID, Budget: rc.Budget, Depth: rc.Depth,
+		CallStack: append([]string(nil), rc.CallStack...), State: map[string]any{}, Emitter: rc.Emitter,
+		Services: rc.Services, SaveCheckpoint: rc.SaveCheckpoint,
+		Builtin: rc.Builtin, AppKind: rc.AppKind, AllowCode: rc.AllowCode, AllowClaw: rc.AllowClaw, CodeInterpreter: rc.CodeInterpreter,
+		KnowledgeDatasets: rc.KnowledgeDatasets, MemoryStoreIDs: rc.MemoryStoreIDs,
+		startedAt: rc.startedAt, seenCalls: map[string]int{},
+	}
+}
+
+// MergeUsage folds a forked child's step/tool/token counters into the parent and enforces
+// the shared token budget.
+func (rc *RunContext) MergeUsage(child *RunContext) error {
+	child.mu.Lock()
+	steps, calls, tokens := child.steps, child.toolCalls, child.tokens
+	child.mu.Unlock()
+	rc.mu.Lock()
+	rc.steps += steps
+	rc.toolCalls += calls
+	rc.tokens += tokens
+	overTokens := rc.Budget.MaxTokens > 0 && rc.tokens > rc.Budget.MaxTokens
+	maxTokens := rc.Budget.MaxTokens
+	rc.mu.Unlock()
+	if overTokens {
+		return apperr.New(apperr.CodeBudgetExceeded, fmt.Sprintf("超出最大 Token 预算 %d", maxTokens)).WithDetails(map[string]any{"max_tokens": maxTokens})
+	}
+	return nil
+}
+
 type InvokeOpts struct {
 	CallKey string // stable key used for approval / loop detection
 	NodeID  string
+	// ViaAgent marks tool calls chosen autonomously by an Agent loop (subject to member connector whitelists).
+	ViaAgent bool
 }
 
 // Invoke is the single governed pipeline for every callable invocation:
@@ -369,7 +410,7 @@ func (inv *Invoker) audit(rc *RunContext, c *registry.Callable, action, result, 
 
 func builtinEffect(name string) string {
 	switch name {
-	case "write", "edit", "bash", "python":
+	case "write", "edit", "bash", "python", "memory_write":
 		return "write"
 	default:
 		return "read"
@@ -385,8 +426,12 @@ func (inv *Invoker) invokeBuiltin(rc *RunContext, name string, args map[string]a
 	if rc.Builtin == nil || !rc.Builtin[name] {
 		return nil, apperr.New(apperr.CodeAuthzDenied, "当前运行未启用内置工具 "+name)
 	}
-	if inv.Svc.Sandbox == nil {
+	if inv.Svc.Sandbox == nil && name != "knowledge_search" && name != "memory_write" && name != "docgen" && name != "plan_update" && name != "skill_search" && name != "skill_load" {
 		return nil, apperr.New(apperr.CodeSandboxDisabled, "沙箱服务未初始化")
+	}
+	pol := loadTenantPolicy(rc.Ctx, inv.Svc.St, rc.TenantID)
+	if name == "bash" && !pol.SandboxBashEnabled {
+		return nil, apperr.New(apperr.CodeFeatureDisabled, "沙箱命令执行已被管理员关闭")
 	}
 	if err := rc.AddToolCall(); err != nil {
 		return nil, err
@@ -404,7 +449,10 @@ func (inv *Invoker) invokeBuiltin(rc *RunContext, name string, args map[string]a
 	ref := "builtin://" + name
 	summary := "调用内置工具 " + name + "（" + effect + "）"
 	rc.Emit(events.ToolRequested, map[string]any{"callable": ref, "builtin": true, "args": args, "depth": rc.Depth, "effect": effect})
-	if effect == "write" {
+	// Sandbox-confined compute (python / workspace files / bash) and artifact generation run
+	// without human approval under sandbox_exec_policy=auto; external writes still require it.
+	autoExec := name == "docgen" || (isSandboxComputeTool(name) && pol.SandboxExecPolicy != "approve")
+	if effect == "write" && !autoExec {
 		ap, err := inv.Svc.Approvals.FindByCall(rc.Ctx, rc.RunID, callKey)
 		if err != nil {
 			return nil, err
@@ -430,14 +478,143 @@ func (inv *Invoker) invokeBuiltin(rc *RunContext, name string, args map[string]a
 	}
 	var out map[string]any
 	var err error
-	if name == "python" {
+	if name == "knowledge_search" {
+		query, _ := args["query"].(string)
+		if strings.TrimSpace(query) == "" {
+			return nil, apperr.New(apperr.CodeValidation, "query 不能为空")
+		}
+		topK := 6
+		if v, ok := args["top_k"].(float64); ok && v > 0 {
+			topK = int(v)
+		}
+		if topK > 10 {
+			topK = 10
+		}
+		if inv.Svc.Knowledge == nil {
+			return nil, apperr.New(apperr.CodeToolFailed, "知识库服务未初始化")
+		}
+		scope, serr := inv.Svc.Authz.Scope(rc.Ctx, rc.Principal())
+		if serr != nil {
+			return nil, serr
+		}
+		res, serr := inv.Svc.Knowledge.Search(rc.Ctx, scope, knowledge.SearchRequest{Query: query, DatasetIDs: rc.KnowledgeDatasets, TopK: topK})
+		if serr != nil {
+			rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "builtin": true, "error": serr.Error()})
+			return nil, serr
+		}
+		hits := make([]map[string]any, 0, len(res.Hits))
+		for _, h := range res.Hits {
+			hits = append(hits, map[string]any{
+				"document_id": h.DocumentID, "dataset_id": h.DatasetID, "filename": h.Filename,
+				"page_from": h.PageFrom, "page_to": h.PageTo, "section": h.SectionPath,
+				"score": h.Score, "quote": h.Quote,
+			})
+		}
+		out = map[string]any{"query": query, "hits": hits, "count": len(hits), "latency_ms": res.LatencyMS}
+	} else if name == "memory_write" {
+		content := strings.TrimSpace(stringVal(args["content"]))
+		if content == "" {
+			return nil, apperr.New(apperr.CodeValidation, "content 不能为空")
+		}
+		if r := []rune(content); len(r) > 2000 {
+			content = string(r[:2000])
+		}
+		if len(rc.MemoryStoreIDs) == 0 {
+			return nil, apperr.New(apperr.CodeValidation, "当前运行未绑定长期记忆库")
+		}
+		var storeID uuid.UUID
+		serr := inv.Svc.St.Pool.QueryRow(rc.Ctx, `SELECT id FROM memory_stores WHERE tenant_id=$1 AND id = ANY($2) ORDER BY (scope='app') DESC, created_at LIMIT 1`, rc.TenantID, rc.MemoryStoreIDs).Scan(&storeID)
+		if serr != nil {
+			return nil, apperr.New(apperr.CodeNotFound, "绑定的长期记忆库不可用")
+		}
+		metaJSON, _ := json.Marshal(map[string]any{"source": "agent", "run_id": rc.RunID.String(), "app_id": rc.AppID, "created_by": rc.UserID.String()})
+		var itemID uuid.UUID
+		if ierr := inv.Svc.St.Pool.QueryRow(rc.Ctx, `INSERT INTO memory_items(store_id,tenant_id,user_id,app_id,content,meta) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+			storeID, rc.TenantID, rc.UserID, rc.AppID, content, metaJSON).Scan(&itemID); ierr != nil {
+			return nil, apperr.New(apperr.CodeToolFailed, "写入长期记忆失败: "+ierr.Error())
+		}
+		out = map[string]any{"saved": true, "id": itemID.String(), "store_id": storeID.String(), "chars": len([]rune(content))}
+	} else if name == "plan_update" {
+		rawItems, _ := args["items"].([]any)
+		plan := make([]map[string]any, 0, len(rawItems))
+		for _, it := range rawItems {
+			m, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			title := strings.TrimSpace(stringVal(m["title"]))
+			if title == "" {
+				continue
+			}
+			status := strings.ToLower(strings.TrimSpace(stringVal(m["status"])))
+			switch status {
+			case "doing", "in_progress", "running":
+				status = "doing"
+			case "done", "completed", "complete":
+				status = "done"
+			default:
+				status = "pending"
+			}
+			plan = append(plan, map[string]any{"title": truncate(title, 120), "status": status})
+			if len(plan) >= 12 {
+				break
+			}
+		}
+		if len(plan) == 0 {
+			return nil, apperr.New(apperr.CodeValidation, "items 不能为空（至少一条 {title, status}）")
+		}
+		rc.State["__plan"] = plan
+		rc.Emit("plan.updated", map[string]any{"items": plan})
+		out = map[string]any{"saved": true, "count": len(plan), "items": plan}
+	} else if name == "skill_search" {
+		q := strings.TrimSpace(stringVal(args["query"]))
+		topK := 8
+		if v, ok := args["top_k"].(float64); ok && v > 0 {
+			topK = int(v)
+		}
+		skills, serr := inv.searchSkills(rc, q, topK)
+		if serr != nil {
+			return nil, serr
+		}
+		out = map[string]any{"query": q, "skills": skills, "count": len(skills)}
+	} else if name == "skill_load" {
+		ref := strings.TrimSpace(stringVal(args["ref"]))
+		if ref == "" {
+			key := strings.TrimSpace(stringVal(args["key"]))
+			if key == "" {
+				return nil, apperr.New(apperr.CodeValidation, "需要 ref 或 key")
+			}
+			if !strings.HasPrefix(key, "skill://") {
+				key = "skill://" + key
+			}
+			ref = key
+		}
+		c, v, rerr := inv.Svc.Registry.Resolve(rc.Ctx, rc.TenantID, ref)
+		if rerr != nil || c.Kind != "skill" {
+			return nil, apperr.New(apperr.CodeNotFound, "技能不存在: "+ref)
+		}
+		var sp map[string]any
+		_ = json.Unmarshal(v.Spec, &sp)
+		out = map[string]any{
+			"ref": c.Ref, "key": c.Key, "title": c.Title, "description": firstNonEmpty(stringVal(sp["description"]), c.Description),
+			"instruction": truncate(stringVal(sp["instruction"]), 3500), "triggers": sp["triggers"], "category": sp["category"],
+			"has_steps": len(stringSliceAnyLocal(sp["steps"])) > 0,
+		}
+	} else if name == "docgen" {
+		res, derr := inv.runDocgen(rc, args)
+		if derr != nil {
+			rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "builtin": true, "error": derr.Error()})
+			return nil, derr
+		}
+		out = res
+	} else if name == "python" {
 		code, _ := args["code"].(string)
 		stdin, _ := args["stdin"].(string)
-		timeoutMS := 10000
+		timeoutMS := 30000
 		if v, ok := args["timeout_ms"].(float64); ok && v > 0 {
 			timeoutMS = int(v)
 		}
-		res, rerr := inv.Svc.Sandbox.RunPython(rc.Ctx, rc.TenantID, rc.AppID, rc.RunID, code, stdin, timeoutMS, true)
+		res, rerr := inv.Svc.Sandbox.RunPython(rc.Ctx, rc.TenantID, rc.AppID, WorkspaceKey(rc), code, stdin, timeoutMS, true)
 		if rerr != nil {
 			rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "error": rerr.Error()})
 			return nil, rerr
@@ -455,7 +632,7 @@ func (inv *Invoker) invokeBuiltin(rc *RunContext, name string, args map[string]a
 		}
 		out = map[string]any{"stdout": res.Stdout, "stderr": res.Stderr, "exit_code": res.ExitCode, "duration_ms": res.DurationMS, "artifacts": arts, "artifacts_count": len(arts)}
 	} else {
-		out, err = inv.Svc.Sandbox.Execute(rc.Ctx, rc.TenantID, rc.AppID, rc.RunID, name, args)
+		out, err = inv.Svc.Sandbox.Execute(rc.Ctx, rc.TenantID, rc.AppID, WorkspaceKey(rc), name, args)
 		if err != nil {
 			rc.Emit(events.ToolFailed, map[string]any{"callable": ref, "error": err.Error()})
 			return nil, err
@@ -499,6 +676,12 @@ func (inv *Invoker) executeTool(rc *RunContext, c *registry.Callable, v *registr
 	}
 	if err := rc.CheckToolLoop(callKey, args); err != nil {
 		return nil, err
+	}
+	if opts.ViaAgent && c.Kind == "tool" && !inv.isBuilder(rc) {
+		pol := loadTenantPolicy(rc.Ctx, inv.Svc.St, rc.TenantID)
+		if !pol.MemberConnectorIDs[c.Key] && !pol.MemberConnectorIDs[c.Ref] {
+			return nil, apperr.New(apperr.CodeAuthzDenied, "工具未对普通成员开放，请联系管理员加入成员连接器白名单: "+c.Ref)
+		}
 	}
 	summary := fmt.Sprintf("调用 %s（%s）", c.Ref, effect)
 	rc.Emit(events.ToolRequested, map[string]any{"callable": c.Ref, "version": v.Version, "args": args, "depth": rc.Depth, "effect": effect})
@@ -592,7 +775,7 @@ func (inv *Invoker) runTool(rc *RunContext, c *registry.Callable, spec map[strin
 		if orderID == "" {
 			orderID = "SO-1001"
 		}
-		return map[string]any{"order_id": orderID, "status": "已发货", "amount": 12800.0, "customer": "葛洲坝交投", "currency": "CNY"}, nil
+		return map[string]any{"order_id": orderID, "status": "已发货", "amount": 12800.0, "customer": "示例客户", "currency": "CNY"}, nil
 	case "builtin.erp.create_ticket":
 		orderID, _ := args["order_id"].(string)
 		title, _ := args["title"].(string)
@@ -716,6 +899,12 @@ func (inv *Invoker) executeSkill(rc *RunContext, c *registry.Callable, v *regist
 		return inv.ExecSkill(rc, c, v, spec, args)
 	}
 	steps, _ := spec["steps"].([]any)
+	if len(steps) == 0 {
+		// instruction-only skill (e.g. imported SKILL.md): return the guidance text as the tool result.
+		if ins, _ := spec["instruction"].(string); strings.TrimSpace(ins) != "" {
+			return map[string]any{"content": ins, "instruction": ins, "description": stringVal(spec["description"])}, nil
+		}
+	}
 	ctx := map[string]any{"input": args}
 	for i, st := range steps {
 		sm, ok := st.(map[string]any)

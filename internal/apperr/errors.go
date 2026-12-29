@@ -35,6 +35,7 @@ const (
 	CodeExecFailed         = "E_CODE_EXEC_FAILED"
 	CodeToolRateLimit      = "E_TOOL_RATE_LIMITED"
 	CodeToolFailed         = "E_TOOL_FAILED"
+	CodePluginUnavailable  = "E_PLUGIN_UNAVAILABLE"
 	CodeInternal           = "E_INTERNAL"
 )
 

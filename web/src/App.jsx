@@ -6,6 +6,8 @@ import Dashboard from './pages/Dashboard'
 import Apps from './pages/Apps'
 import Agents from './pages/Agents'
 import AppEditor from './pages/AppEditor'
+import PluginFrame from './pages/PluginFrame'
+import Plugins from './pages/Plugins'
 import WorkflowEditor from './pages/WorkflowEditor'
 import Knowledge from './pages/Knowledge'
 import Templates from './pages/Templates'
@@ -19,7 +21,6 @@ import Billing from './pages/Billing'
 import ContentSafety from './pages/ContentSafety'
 import CloudDrive from './pages/CloudDrive'
 import CodeSandbox from './pages/CodeSandbox'
-import Portal from './pages/Portal'
 
 function Protected({ children }) {
   const { session } = useAuth()
@@ -35,6 +36,8 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/apps" element={<Apps />} />
         <Route path="/apps/:id" element={<AppEditor />} />
+        <Route path="/plugins" element={<Plugins />} />
+        <Route path="/plugins/:key" element={<PluginFrame />} />
         <Route path="/agents" element={<Agents />} />
         <Route path="/workflows/:id" element={<WorkflowEditor />} />
         <Route path="/templates" element={<Templates />} />
@@ -57,7 +60,7 @@ export default function App() {
         <Route path="/safety" element={<ContentSafety />} />
         <Route path="/ops" element={<Ops />} />
         <Route path="/audit" element={<Audit />} />
-        <Route path="/portal" element={<Portal />} />
+        <Route path="/portal" element={<Navigate to="/" replace />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

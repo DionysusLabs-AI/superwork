@@ -4,18 +4,20 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from './auth'
 import { api, fmtTime, listOf, setActiveSpaceId, getActiveSpaceId } from './api'
 import Icon from './icons'
+import { SwMark } from './AppIcon'
 import { Alert, Badge, Modal, ToastHost, toast } from './ui'
 
 const TITLES = {
   '/': '工作台', '/apps': '应用开发', '/agents': 'Agent 管理', '/templates': '应用模板', '/eval': '应用评测', '/runs': '运行台',
   '/approvals': '审批中心', '/knowledge': '知识库', '/skills': 'Skills', '/tools': '连接器与工具',
-  '/models': '模型', '/memory': '记忆库', '/drive': '云盘', '/credentials': '授权凭证', '/prompts': '提示词',
+  '/models': '模型', '/memory': '记忆库', '/drive': '文档管理', '/credentials': '授权凭证', '/prompts': '提示词',
   '/usage': '数据报表', '/billing': '计费资源', '/permissions': '权限管理', '/safety': '内容安全',
-  '/ops': '运维管理', '/audit': '操作日志', '/portal': 'AgentPortal', '/code': '代码沙箱',
+  '/ops': '运维管理', '/audit': '操作日志', '/code': '代码沙箱', '/plugins': '插件管理',
 }
 
 function pageTitle(path) {
   if (path.startsWith('/apps/')) return '应用编辑器'
+  if (path.startsWith('/plugins/')) return '业务插件'
   if (path.startsWith('/workflows/')) return '工作流编排'
   if (path.startsWith('/runs/')) return '运行详情'
   return TITLES[path] || '工作台'
@@ -42,6 +44,9 @@ export default function Layout() {
   const [keyName, setKeyName] = useState('')
   const [creating, setCreating] = useState(false)
   const [resOpen, setResOpen] = useState(false)
+  const [navCollapsed, setNavCollapsed] = useState(() => { try { return localStorage.getItem('sw_nav_collapsed') === '1' } catch { return false } })
+  const [pwdOpen, setPwdOpen] = useState(false)
+  const toggleNav = () => setNavCollapsed((v) => { const n = !v; try { localStorage.setItem('sw_nav_collapsed', n ? '1' : '0') } catch { /* ignore */ } return n })
 
   const meQ = useQuery({ queryKey: ['me'], queryFn: () => api('/auth/me') })
   const caps = meQ.data?.capabilities
@@ -57,6 +62,7 @@ export default function Layout() {
   const providersQ = useQuery({ queryKey: ['providers'], queryFn: () => api('/model-providers'), enabled: pop === 'onboard' })
   const datasetsQ = useQuery({ queryKey: ['datasets'], queryFn: () => api('/datasets'), enabled: pop === 'onboard' })
   const appsQ = useQuery({ queryKey: ['apps'], queryFn: () => api('/apps'), enabled: pop === 'onboard' })
+  const pluginsQ = useQuery({ queryKey: ['plugins'], queryFn: () => api('/plugins') })
   const runsQ = useQuery({ queryKey: ['runs', 'recent'], queryFn: () => api('/runs?limit=1'), enabled: pop === 'onboard' })
 
   const notifCount = notifQ.data?.count || 0
@@ -85,12 +91,16 @@ export default function Layout() {
 
   const groups = useMemo(() => {
     const out = []
+    const pluginItems = listOf(pluginsQ.data).filter((p) => p.enabled).map((p) => ({ to: '/plugins/' + p.key, label: p.title, icon: 'apps' }))
     if (!builder) {
-      out.push({ group: '', items: [{ to: '/portal', label: 'AgentPortal', icon: 'portal' }] })
-      out.push({ group: '协作', items: [{ to: '/approvals', label: '审批中心', icon: 'approvals', badgeKey: 'approvals' }] })
+      out.push({ group: '', items: [
+        { to: '/', label: '工作台', icon: 'home', end: true },
+      ] })
+      if (pluginItems.length) out.push({ group: '业务插件', items: pluginItems })
       return out
     }
     out.push({ group: '', items: [{ to: '/', label: '工作台', icon: 'home', end: true }] })
+    if (pluginItems.length) out.push({ group: '业务插件', items: pluginItems })
     const dev = [
       { to: '/apps', label: '应用开发', icon: 'apps' },
       { to: '/templates', label: '应用模板', icon: 'template' },
@@ -114,7 +124,7 @@ export default function Layout() {
     if (pro) {
       res.push({ to: '/skills', label: 'Skills', icon: 'skills' })
       res.push({ to: '/memory', label: '记忆库', icon: 'memory' })
-      res.push({ to: '/drive', label: '云盘', icon: 'drive' })
+      res.push({ to: '/drive', label: '文档管理', icon: 'drive' })
       res.push({ to: '/prompts', label: '提示词', icon: 'prompts' })
     }
     out.push({ group: '资源配置', foldable: true, items: res })
@@ -125,13 +135,13 @@ export default function Layout() {
         { to: '/usage', label: '数据报表', icon: 'usage' },
         { to: '/billing', label: '计费资源', icon: 'billing' },
         { to: '/safety', label: '内容安全', icon: 'safety' },
+        { to: '/plugins', label: '插件管理', icon: 'apps', end: true },
         { to: '/ops', label: '运维管理', icon: 'ops' },
         { to: '/audit', label: '操作日志', icon: 'audit' },
       ] })
     }
-    out.push({ group: '使用入口', items: [{ to: '/portal', label: 'AgentPortal', icon: 'portal' }] })
     return out
-  }, [builder, pro, admin, caps])
+  }, [builder, pro, admin, caps, pluginsQ.data])
 
   const chooseSpace = (id) => {
     setSelectedSpace(id); setActiveSpaceId(id); setPop('')
@@ -165,7 +175,7 @@ export default function Layout() {
       { done: hasModel, title: '配置模型服务', desc: '添加 OpenAI 兼容模型或内网 vLLM；离线测试可用 mock 模型', to: '/models' },
       { done: hasDs, title: '创建知识库并上传文档', desc: '上传 PDF / DOCX / XLSX / Markdown，自动解析、分块与索引', to: '/knowledge' },
       { done: hasApp, title: '在工作台生成应用并发布', desc: '选择场景模板或输入描述，自动创建草稿，校验后发布', to: '/' },
-      { done: hasRun, title: '在 AgentPortal 对话或试运行', desc: '门户与 API 共用授权、审批、审计与配额管线', to: '/portal' },
+      { done: hasRun, title: '在工作台对话并查看运行记录', desc: '每次执行都会进入运行台，可回溯步骤、产物与审批', to: '/runs' },
     ]
   }, [providersQ.data, datasetsQ.data, appsQ.data, runsQ.data])
 
@@ -176,7 +186,7 @@ export default function Layout() {
         <header className="top-header">
           <div className="header-left">
             <div className="header-brand" onClick={() => nav('/')} title="SuperWork">
-              <div className="logo-mark"><Icon name="sparkles" size={17} /></div>
+              <SwMark size={30} />
               <span className="brand-text">SuperWork</span>
             </div>
             <div style={{ position: 'relative' }} ref={spaceRef}>
@@ -244,7 +254,8 @@ export default function Layout() {
                     <div style={{ marginTop: 6 }}><Badge tone="info">{session?.role === 'owner' ? '租户拥有者' : session?.role || '成员'}</Badge> <Badge tone="muted">{session?.tenant?.name}</Badge></div>
                   </div>
                   <div className="pop-divider" />
-                  <button className="pop-item" onClick={() => go('/permissions')}><Icon name="permissions" size={14} />权限管理</button>
+                  <button className="pop-item" onClick={() => { setPop(''); setPwdOpen(true) }}><Icon name="lock" size={14} />修改密码</button>
+                  <button className="pop-item" onClick={() => go('/permissions')}><Icon name="permissions" size={14} />账号与权限管理</button>
                   <button className="pop-item" onClick={() => go('/audit')}><Icon name="audit" size={14} />操作日志</button>
                   <div className="pop-divider" />
                   <button className="pop-item" style={{ color: 'var(--danger)' }} onClick={() => { setPop(''); logout(); nav('/login') }}><Icon name="close" size={14} />退出登录</button>
@@ -255,35 +266,45 @@ export default function Layout() {
         </header>
 
         <div className="app-body">
-          <aside className="sidebar">
-            {groups.map((g) => (
-              <div key={g.group || 'top'} className="nav-group">
-                {g.foldable ? (
-                  <>
-                    <button className="nav-fold" onClick={() => setResOpen((v) => !v)}>
-                      <span>{g.group}</span><Icon name={resOpen ? 'chevron' : 'chevronRight'} size={12} />
-                    </button>
-                    {resOpen && g.items.map((it) => (
-                      <NavLink key={it.to} to={it.to} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                        <Icon name={it.icon} size={17} /><span className="label">{it.label}</span>
-                      </NavLink>
-                    ))}
-                  </>
-                ) : (
-                  <>
-                    {g.group && <div className="nav-group-title">{g.group}</div>}
-                    {g.items.map((it) => (
-                      <NavLink key={it.to + it.label} to={it.to} end={it.end} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                        <Icon name={it.icon} size={17} />
-                        <span className="label">{it.label}</span>
-                        {it.badgeKey === 'approvals' && pendingCount > 0 && <span className="nav-count">{pendingCount}</span>}
-                      </NavLink>
-                    ))}
-                  </>
-                )}
-              </div>
-            ))}
-            <div style={{ padding: '14px 12px 4px', fontSize: 11, color: 'var(--ink-3)' }}>v1.0.0</div>
+          <aside className={`sidebar ${navCollapsed ? 'collapsed' : ''}`}>
+            <div className="sidebar-nav">
+              {groups.map((g) => (
+                <div key={g.group || 'top'} className="nav-group">
+                  {g.foldable ? (
+                    <>
+                      {!navCollapsed && (
+                        <button className="nav-fold" onClick={() => setResOpen((v) => !v)}>
+                          <span>{g.group}</span><Icon name={resOpen ? 'chevron' : 'chevronRight'} size={12} />
+                        </button>
+                      )}
+                      {(resOpen || navCollapsed) && g.items.map((it) => (
+                        <NavLink key={it.to} to={it.to} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={it.label}>
+                          <Icon name={it.icon} size={17} /><span className="label">{it.label}</span>
+                        </NavLink>
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      {g.group && <div className="nav-group-title">{g.group}</div>}
+                      {g.items.map((it) => (
+                        <NavLink key={it.to + it.label} to={it.to} end={it.end} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={it.label}>
+                          <Icon name={it.icon} size={17} />
+                          <span className="label">{it.label}</span>
+                          {it.badgeKey === 'approvals' && pendingCount > 0 && <span className="nav-count">{pendingCount}</span>}
+                        </NavLink>
+                      ))}
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="sidebar-foot">
+              <button type="button" className="nav-collapse-btn" onClick={toggleNav} title={navCollapsed ? '展开菜单' : '收起菜单'} aria-label={navCollapsed ? '展开菜单' : '收起菜单'}>
+                <Icon name="collapseMenu" size={17} style={{ transform: navCollapsed ? 'scaleX(-1)' : 'none' }} />
+                <span>{navCollapsed ? '' : '收起'}</span>
+              </button>
+              {!navCollapsed && <span className="sidebar-ver">v1.0.0</span>}
+            </div>
           </aside>
 
           <div className="main">
@@ -344,6 +365,8 @@ curl -N ${window.location.origin}/api/v1/runs/<run_id>/events -H "Authorization:
         </Modal>
       )}
 
+      {pwdOpen && <ChangePasswordModal onClose={() => setPwdOpen(false)} />}
+
       {pop === 'onboard' && (
         <Modal title="新手任务" onClose={() => setPop('')} wide>
           <div className="small muted" style={{ marginBottom: 12 }}>按步骤完成首次上手，全部离线完成。</div>
@@ -364,5 +387,37 @@ curl -N ${window.location.origin}/api/v1/runs/<run_id>/events -H "Authorization:
         </Modal>
       )}
     </>
+  )
+}
+
+function ChangePasswordModal({ onClose }) {
+  const [form, setForm] = useState({ old_password: '', new_password: '', confirm: '' })
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async (e) => {
+    e.preventDefault(); setErr('')
+    if (!form.old_password || !form.new_password) { setErr('请填写当前密码与新密码'); return }
+    if (form.new_password.length < 8) { setErr('新密码至少 8 位'); return }
+    if (form.new_password !== form.confirm) { setErr('两次输入的新密码不一致'); return }
+    setBusy(true)
+    try {
+      await api('/auth/password/change', { method: 'POST', body: { old_password: form.old_password, new_password: form.new_password } })
+      toast('密码已修改，下次登录请使用新密码')
+      onClose()
+    } catch (e2) { setErr(e2.message) } finally { setBusy(false) }
+  }
+  return (
+    <Modal title="修改密码" onClose={onClose} narrow>
+      <form onSubmit={submit}>
+        {err && <><Alert kind="error">{err}</Alert><div style={{ height: 12 }} /></>}
+        <div className="field"><label>当前密码</label><input className="input" type="password" autoFocus value={form.old_password} onChange={(e) => setForm({ ...form, old_password: e.target.value })} autoComplete="current-password" /></div>
+        <div className="field"><label>新密码（至少 8 位）</label><input className="input" type="password" value={form.new_password} onChange={(e) => setForm({ ...form, new_password: e.target.value })} autoComplete="new-password" /></div>
+        <div className="field"><label>确认新密码</label><input className="input" type="password" value={form.confirm} onChange={(e) => setForm({ ...form, confirm: e.target.value })} autoComplete="new-password" /></div>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button className="btn btn-primary" disabled={busy}>{busy ? '保存中...' : '确认修改'}</button>
+        </div>
+      </form>
+    </Modal>
   )
 }

@@ -25,6 +25,9 @@ type Scope struct {
 	SpaceIDs          []uuid.UUID          `json:"space_ids"`
 	ClassificationMax int                  `json:"classification_max"`
 	FieldPolicy       map[string]string    `json:"field_policy"`
+	// Org & ACL (computed from user_departments + resource_grants)
+	DeptIDs       []uuid.UUID            `json:"dept_ids"`
+	GrantedByType map[string][]uuid.UUID `json:"-"`
 }
 
 type cacheEntry struct {
@@ -108,6 +111,43 @@ func (s *Service) Scope(ctx context.Context, p *identity.Principal) (*Scope, err
 		}
 	}
 	sort.Slice(sc.SpaceIDs, func(i, j int) bool { return sc.SpaceIDs[i].String() < sc.SpaceIDs[j].String() })
+	// Departments
+	if rows, derr := s.st.Pool.Query(ctx, `SELECT ud.department_id FROM user_departments ud JOIN departments d ON d.id=ud.department_id WHERE d.tenant_id=$1 AND ud.user_id=$2`, p.TenantID, p.UserID); derr == nil {
+		for rows.Next() {
+			var did uuid.UUID
+			if rows.Scan(&did) == nil {
+				sc.DeptIDs = append(sc.DeptIDs, did)
+			}
+		}
+		rows.Close()
+	}
+	// Explicit resource grants for this user (user / dept / role subjects)
+	sc.GrantedByType = map[string][]uuid.UUID{}
+	subj := []string{"user:" + p.UserID.String()}
+	for _, did := range sc.DeptIDs {
+		subj = append(subj, "dept:"+did.String())
+	}
+	if p.TenantRole != "" {
+		subj = append(subj, "role:"+p.TenantRole)
+	}
+	if rows, gerr := s.st.Pool.Query(ctx, `SELECT resource_type, resource_id FROM resource_grants
+		WHERE tenant_id=$1 AND (subject_type || ':' || subject_id) = ANY($2)
+		  AND (expires_at IS NULL OR expires_at > now())`, p.TenantID, subj); gerr == nil {
+		seen := map[string]bool{}
+		for rows.Next() {
+			var rtype string
+			var rid uuid.UUID
+			if rows.Scan(&rtype, &rid) == nil {
+				key := rtype + ":" + rid.String()
+				if !seen[key] {
+					seen[key] = true
+					sc.GrantedByType[rtype] = append(sc.GrantedByType[rtype], rid)
+				}
+			}
+		}
+		rows.Close()
+	}
+	// Map user/dept grants (stored as resource IDs per type) are already resolved above.
 	s.mu.Lock()
 	s.cache[p.UserID] = cacheEntry{scope: sc, exp: time.Now().Add(30 * time.Second)}
 	s.mu.Unlock()
@@ -129,6 +169,9 @@ func (s *Service) OnSpace(ctx context.Context, p *identity.Principal, spaceID uu
 	}
 	if write && role == "viewer" {
 		return apperr.New(apperr.CodeAuthzDenied, "只读成员不能执行写操作")
+	}
+	if write && role == "member" {
+		return apperr.New(apperr.CodeAuthzDenied, "使用成员只能调用已发布应用，不能执行编辑/审批等写操作")
 	}
 	return nil
 }
@@ -157,7 +200,17 @@ func (s *Service) Check(ctx context.Context, p *identity.Principal, relation, ob
 		}
 		return nil
 	case "space":
-		return s.OnSpace(ctx, p, id, relation == "writer" || relation == "admin" || relation == "invoker")
+		if relation == "invoker" || relation == "reader" {
+			role, ok := sc.SpaceRoles[id]
+			if !ok {
+				return apperr.New(apperr.CodeAuthzDenied, "无权访问该空间")
+			}
+			if relation == "invoker" && role == "viewer" {
+				return apperr.New(apperr.CodeAuthzDenied, "只读观察者不能调用")
+			}
+			return nil
+		}
+		return s.OnSpace(ctx, p, id, relation == "writer" || relation == "admin")
 	case "dataset":
 		var tenantID, spaceID uuid.UUID
 		var class int
@@ -215,7 +268,22 @@ func (s *Service) Check(ctx context.Context, p *identity.Principal, relation, ob
 		if relation == "reader" && status == "published" {
 			return nil
 		}
-		return s.OnSpace(ctx, p, spaceID, relation == "writer" || relation == "invoker")
+		if relation == "invoker" {
+			// Published apps are invokable by every space member except read-only observers
+			// (admin/editor/member). Editing/publishing still requires writer (editor+).
+			if status != "published" {
+				return s.OnSpace(ctx, p, spaceID, true)
+			}
+			role, ok := sc.SpaceRoles[spaceID]
+			if !ok {
+				return apperr.New(apperr.CodeAuthzDenied, "无权使用该应用")
+			}
+			if role == "viewer" {
+				return apperr.New(apperr.CodeAuthzDenied, "只读观察者不能调用应用")
+			}
+			return nil
+		}
+		return s.OnSpace(ctx, p, spaceID, relation == "writer")
 	default:
 		// callables: agent/workflow/tool/skill
 		var tenantID, spaceID uuid.UUID
@@ -236,8 +304,11 @@ func (s *Service) Check(ctx context.Context, p *identity.Principal, relation, ob
 		if !ok {
 			return apperr.New(apperr.CodeAuthzDenied, "无权调用该空间的资源")
 		}
-		if (relation == "writer" || relation == "invoker") && role == "viewer" {
-			return apperr.New(apperr.CodeAuthzDenied, "只读成员不可写或调用")
+		if relation == "writer" && (role == "viewer" || role == "member") {
+			return apperr.New(apperr.CodeAuthzDenied, "当前角色不能执行写操作")
+		}
+		if relation == "invoker" && role == "viewer" {
+			return apperr.New(apperr.CodeAuthzDenied, "只读观察者不能调用")
 		}
 		return nil
 	}

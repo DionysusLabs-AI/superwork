@@ -20,18 +20,29 @@ func (s *Service) Search(ctx context.Context, scope *authz.Scope, req SearchRequ
 	if strings.TrimSpace(req.Query) == "" {
 		return nil, apperr.New(apperr.CodeValidation, "query 不能为空")
 	}
-	if req.TopK <= 0 || req.TopK > 50 {
-		req.TopK = 8
+	if req.TopK > 50 {
+		req.TopK = 50
 	}
-	if req.Mode == "" {
-		req.Mode = "hybrid"
+	// ACL pre-filter: classification + dataset visibility (space/tenant/dept/private)
+	// + creator + explicit grants (scope.GrantedByType["dataset"]).
+	granted := scope.GrantedByType["dataset"]
+	if granted == nil {
+		granted = []uuid.UUID{}
 	}
-	// ACL pre-filter: tenant + space/shared + classification <= scope max.
-	q := `SELECT id, COALESCE(embedding_model,'') FROM datasets WHERE tenant_id=$1 AND ($2 OR shared OR space_id = ANY($3)) AND classification <= $4`
-	args := []any{scope.TenantID, scope.IsTenantAdmin, scope.SpaceIDs, scope.ClassificationMax}
+	depts := scope.DeptIDs
+	if depts == nil {
+		depts = []uuid.UUID{}
+	}
+	q := `SELECT id, COALESCE(embedding_model,''), COALESCE(retrieval_policy,'{}'::jsonb) FROM datasets d
+		WHERE d.tenant_id=$1 AND d.enabled AND d.classification <= $2 AND (
+			$3 OR d.visibility='tenant' OR d.created_by=$4 OR d.id = ANY($5)
+			OR (d.visibility='dept' AND d.owner_dept_id IS NOT NULL AND d.owner_dept_id = ANY($6))
+			OR (d.visibility='space' AND (d.shared OR d.space_id = ANY($7)))
+		)`
+	args := []any{scope.TenantID, scope.ClassificationMax, scope.IsTenantAdmin, scope.UserID, granted, depts, scope.SpaceIDs}
 	if len(req.DatasetIDs) > 0 {
 		args = append(args, req.DatasetIDs)
-		q += fmt.Sprintf(" AND id = ANY($%d)", len(args))
+		q += fmt.Sprintf(" AND d.id = ANY($%d)", len(args))
 	}
 	rows, err := s.st.Pool.Query(ctx, q, args...)
 	if err != nil {
@@ -39,10 +50,12 @@ func (s *Service) Search(ctx context.Context, scope *authz.Scope, req SearchRequ
 	}
 	var allowed []uuid.UUID
 	embedModel := ""
+	var policyRaw []byte
 	for rows.Next() {
 		var id uuid.UUID
 		var em string
-		if err := rows.Scan(&id, &em); err != nil {
+		var rp []byte
+		if err := rows.Scan(&id, &em, &rp); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -50,8 +63,45 @@ func (s *Service) Search(ctx context.Context, scope *authz.Scope, req SearchRequ
 		if embedModel == "" && em != "" {
 			embedModel = em
 		}
+		if len(policyRaw) == 0 && len(rp) > 2 {
+			policyRaw = append([]byte(nil), rp...)
+		}
 	}
 	rows.Close()
+	// Apply the dataset retrieval policy (top_k / mode / hybrid weights / threshold / rerank).
+	type rPolicy struct {
+		Mode           string  `json:"mode"`
+		TopK           int     `json:"top_k"`
+		VectorWeight   float64 `json:"vector_weight"`
+		KeywordWeight  float64 `json:"keyword_weight"`
+		ScoreThreshold float64 `json:"score_threshold"`
+		Rerank         bool    `json:"rerank"`
+	}
+	pol := rPolicy{}
+	if len(policyRaw) > 0 {
+		_ = json.Unmarshal(policyRaw, &pol)
+	}
+	if req.TopK <= 0 {
+		req.TopK = pol.TopK
+	}
+	if req.TopK <= 0 {
+		req.TopK = 8
+	}
+	if req.Mode == "" {
+		if pol.Mode == "hybrid" || pol.Mode == "vector" || pol.Mode == "keyword" {
+			req.Mode = pol.Mode
+		} else {
+			req.Mode = "hybrid"
+		}
+	}
+	if pol.VectorWeight <= 0 && pol.KeywordWeight <= 0 {
+		pol.VectorWeight, pol.KeywordWeight = 0.5, 0.5
+	} else if pol.VectorWeight <= 0 {
+		pol.VectorWeight = 0.2
+	} else if pol.KeywordWeight <= 0 {
+		pol.KeywordWeight = 0.2
+	}
+	useRerank := req.Rerank || pol.Rerank
 	result := &SearchResult{Hits: []Citation{}, Mode: req.Mode}
 	if len(allowed) == 0 {
 		result.LatencyMS = int(time.Since(t0).Milliseconds())
@@ -73,7 +123,7 @@ func (s *Service) Search(ctx context.Context, scope *authz.Scope, req SearchRequ
 			return nil, kerr
 		}
 		for i, id := range kwIDs {
-			rankScores[id] += 1.0 / (rrfK + float64(i+1))
+			rankScores[id] += pol.KeywordWeight / (rrfK + float64(i+1))
 		}
 	}
 
@@ -90,7 +140,7 @@ func (s *Service) Search(ctx context.Context, scope *authz.Scope, req SearchRequ
 				return nil, verr
 			}
 			for i, id := range vecIDs {
-				rankScores[id] += 1.0 / (rrfK + float64(i+1))
+				rankScores[id] += pol.VectorWeight / (rrfK + float64(i+1))
 			}
 		}
 	}
@@ -104,6 +154,17 @@ func (s *Service) Search(ctx context.Context, scope *authz.Scope, req SearchRequ
 		list = append(list, scored{id, sc})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].score > list[j].score })
+	if pol.ScoreThreshold > 0 && len(list) > 0 {
+		// Threshold is relative to the top fused score (0..1), dropping weak tail hits.
+		maxScore := list[0].score
+		kept := list[:0]
+		for _, x := range list {
+			if maxScore > 0 && x.score/maxScore >= pol.ScoreThreshold {
+				kept = append(kept, x)
+			}
+		}
+		list = kept
+	}
 	if len(list) > 60 {
 		list = list[:60]
 	}
@@ -122,7 +183,7 @@ func (s *Service) Search(ctx context.Context, scope *authz.Scope, req SearchRequ
 			hits = append(hits, c)
 		}
 	}
-	if req.Rerank && len(hits) > 1 {
+	if useRerank && len(hits) > 1 {
 		docs := make([]string, len(hits))
 		for i := range hits {
 			docs[i] = hits[i].Quote
@@ -144,7 +205,7 @@ func (s *Service) Search(ctx context.Context, scope *authz.Scope, req SearchRequ
 	result.LatencyMS = int(time.Since(t0).Milliseconds())
 
 	hj, _ := json.Marshal(hits)
-	filters, _ := json.Marshal(map[string]any{"dataset_ids": req.DatasetIDs, "mode": req.Mode, "rerank": req.Rerank})
+	filters, _ := json.Marshal(map[string]any{"dataset_ids": req.DatasetIDs, "mode": req.Mode, "rerank": useRerank, "policy": pol})
 	_, _ = s.st.Pool.Exec(ctx, `INSERT INTO retrieval_logs(tenant_id,user_id,dataset_ids,query,filters,top_k,hits,latency_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 		scope.TenantID, scope.UserID, allowed, req.Query, filters, req.TopK, hj, result.LatencyMS)
 	return result, nil
@@ -159,12 +220,12 @@ func (s *Service) keywordSearch(ctx context.Context, allowed []uuid.UUID, qText 
 	if simple {
 		rows, err = s.st.Pool.Query(ctx, `
 			SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id AND d.deleted_at IS NULL
-			WHERE d.dataset_id = ANY($1) AND c.tsv @@ to_tsquery('simple',$2)
+			WHERE d.dataset_id = ANY($1) AND c.enabled AND d.enabled AND d.status='ready' AND c.tsv @@ to_tsquery('simple',$2)
 			ORDER BY ts_rank_cd(c.tsv, to_tsquery('simple',$2)) DESC LIMIT 100`, allowed, qText)
 	} else {
 		rows, err = s.st.Pool.Query(ctx, `
 			SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id AND d.deleted_at IS NULL
-			WHERE d.dataset_id = ANY($1) AND c.tsv @@ plainto_tsquery('chinese',$2)
+			WHERE d.dataset_id = ANY($1) AND c.enabled AND d.enabled AND d.status='ready' AND c.tsv @@ plainto_tsquery('chinese',$2)
 			ORDER BY ts_rank_cd(c.tsv, plainto_tsquery('chinese',$2)) DESC LIMIT 100`, allowed, qText)
 	}
 	if err != nil {
@@ -185,7 +246,7 @@ func (s *Service) keywordSearch(ctx context.Context, allowed []uuid.UUID, qText 
 func (s *Service) vectorSearch(ctx context.Context, allowed []uuid.UUID, modelKey, vec string) ([]uuid.UUID, error) {
 	rows, err := s.st.Pool.Query(ctx, `
 		SELECT ce.chunk_id FROM chunk_embeddings ce JOIN chunks c ON c.id=ce.chunk_id JOIN documents d ON d.id=c.document_id AND d.deleted_at IS NULL
-		WHERE d.dataset_id = ANY($1) AND ce.model=$2
+		WHERE d.dataset_id = ANY($1) AND c.enabled AND d.enabled AND d.status='ready' AND ce.model=$2
 		ORDER BY ce.embedding <=> $3::vector LIMIT 100`, allowed, modelKey, vec)
 	if err != nil {
 		return nil, err

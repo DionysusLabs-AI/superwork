@@ -26,9 +26,10 @@ import (
 	"superwork/internal/identity"
 	"superwork/internal/knowledge"
 	"superwork/internal/license"
+	"superwork/internal/mailer"
 	"superwork/internal/modelgw"
 	"superwork/internal/objstore"
-	"superwork/internal/pack"
+	plugreg "superwork/internal/plugins"
 	"superwork/internal/quota"
 	"superwork/internal/registry"
 	"superwork/internal/resources"
@@ -60,13 +61,15 @@ type API struct {
 	res      *resources.Service
 	eval     *eval.Service
 	lic      *license.Service
-	pack     *pack.Service
+	plugins  *plugreg.Service
 	cache    *cache.Client
 	safety   *safety.Service
 	obj      *objstore.Store
 	sandbox  *sandbox.Service
 	caps     *capability.Service
+	mail     *mailer.Mailer
 	reqCount uint64
+	pluginHC *http.Client
 }
 
 type Deps struct {
@@ -87,7 +90,7 @@ type Deps struct {
 	Res     *resources.Service
 	Eval    *eval.Service
 	Lic     *license.Service
-	Pack    *pack.Service
+	Plugins *plugreg.Service
 	Cache   *cache.Client
 	Safety  *safety.Service
 	Obj     *objstore.Store
@@ -96,7 +99,7 @@ type Deps struct {
 }
 
 func New(d Deps) *API {
-	return &API{cfg: d.Cfg, st: d.St, id: d.ID, auth: d.Auth, reg: d.Reg, runs: d.Runs, appr: d.Appr, aud: d.Aud, quota: d.Quota, mw: d.Model, cred: d.Cred, know: d.Know, tc: d.TC, apps: d.Apps, res: d.Res, eval: d.Eval, lic: d.Lic, pack: d.Pack, cache: d.Cache, safety: d.Safety, obj: d.Obj, sandbox: d.Sandbox, caps: d.Caps}
+	return &API{cfg: d.Cfg, st: d.St, id: d.ID, auth: d.Auth, reg: d.Reg, runs: d.Runs, appr: d.Appr, aud: d.Aud, quota: d.Quota, mw: d.Model, cred: d.Cred, know: d.Know, tc: d.TC, apps: d.Apps, res: d.Res, eval: d.Eval, lic: d.Lic, plugins: d.Plugins, cache: d.Cache, safety: d.Safety, obj: d.Obj, sandbox: d.Sandbox, caps: d.Caps, pluginHC: &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Minute, IdleConnTimeout: 90 * time.Second}}, mail: mailer.New(d.Cfg.SMTPHost, d.Cfg.SMTPPort, d.Cfg.SMTPUser, d.Cfg.SMTPPass, d.Cfg.SMTPFrom, d.Cfg.SMTPTLS)}
 }
 
 func (a *API) Middleware() gin.HandlerFunc { return a.middleware() }
@@ -391,6 +394,134 @@ func (a *API) handleCreateUser(c *gin.Context) {
 	}
 	a.audit(c, "user.create", "user", u.ID.String(), "ok", map[string]any{"email": u.Email})
 	c.JSON(201, u)
+}
+
+func (a *API) handleForgotPassword(c *gin.Context) {
+	var in struct {
+		Email string `json:"email"`
+		Note  string `json:"note"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	if email == "" {
+		a.fail(c, apperr.New(apperr.CodeValidation, "请输入邮箱"))
+		return
+	}
+	// 已配置内网 SMTP：发送一次性验证码，员工自助重置
+	if a.mail != nil && a.mail.Enabled() {
+		name, code, err := a.id.CreatePasswordResetCode(c.Request.Context(), email)
+		if err != nil {
+			a.fail(c, err)
+			return
+		}
+		if code != "" {
+			if serr := a.mail.SendPasswordReset(c.Request.Context(), email, name, code, 10*time.Minute, a.cfg.PublicURL); serr != nil {
+				// 邮件发送失败：回退为管理员审批，避免暴露内部错误细节
+				_ = a.id.RequestPasswordReset(c.Request.Context(), email, in.Note)
+				c.JSON(200, gin.H{"ok": true, "delivery": "admin", "message": "邮件服务暂时不可用，已转为向租户管理员提交重置申请。请联系管理员在「权限管理 → 密码重置申请」中处理。"})
+				return
+			}
+		}
+		// 统一返回，避免暴露邮箱是否已注册
+		c.JSON(200, gin.H{"ok": true, "delivery": "email", "message": "如果该邮箱已注册，重置验证码已发送至邮箱，10 分钟内有效，请查收邮件（注意垃圾邮件箱）。"})
+		return
+	}
+	// 未配置 SMTP：回退管理员审批流程
+	if err := a.id.RequestPasswordReset(c.Request.Context(), email, in.Note); err != nil {
+		a.fail(c, err)
+		return
+	}
+	c.JSON(200, gin.H{
+		"ok":       true,
+		"delivery": "admin",
+		"message":  "如果该邮箱已注册，重置申请已提交给租户管理员。请联系管理员在「权限管理 → 密码重置申请」中处理，或让管理员直接重置密码。",
+	})
+}
+
+func (a *API) handleResetPasswordWithCode(c *gin.Context) {
+	var in struct {
+		Email       string `json:"email"`
+		Code        string `json:"code"`
+		NewPassword string `json:"new_password"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	if err := a.id.ResetPasswordWithCode(c.Request.Context(), in.Email, in.Code, in.NewPassword); err != nil {
+		a.fail(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"ok": true})
+}
+
+func (a *API) handleChangePassword(c *gin.Context) {
+	var in struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	p := principal(c)
+	if err := a.id.ChangePassword(c.Request.Context(), p, in.OldPassword, in.NewPassword); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "auth.password.change", "user", p.UserID.String(), "ok", nil)
+	c.JSON(200, gin.H{"ok": true})
+}
+
+func (a *API) handleListPasswordResets(c *gin.Context) {
+	items, err := a.id.ListPasswordResetRequests(c.Request.Context(), principal(c))
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	okList(c, items)
+}
+
+func (a *API) handleResolvePasswordReset(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Action      string `json:"action"`
+		NewPassword string `json:"new_password"`
+		Note        string `json:"note"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	p := principal(c)
+	if err := a.id.ResolvePasswordReset(c.Request.Context(), p, id, in.Action, in.NewPassword, in.Note); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "user.password.reset.resolve", "user", id.String(), "ok", map[string]any{"action": in.Action})
+	c.JSON(200, gin.H{"ok": true})
+}
+
+func (a *API) handleAdminResetPassword(c *gin.Context) {
+	uid, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		NewPassword string `json:"new_password"`
+	}
+	if !bind(c, &in) {
+		return
+	}
+	p := principal(c)
+	if err := a.id.AdminResetPassword(c.Request.Context(), p, uid, in.NewPassword); err != nil {
+		a.fail(c, err)
+		return
+	}
+	a.audit(c, "user.password.reset", "user", uid.String(), "ok", nil)
+	c.JSON(200, gin.H{"ok": true})
 }
 
 func (a *API) handleCreateAPIKey(c *gin.Context) {

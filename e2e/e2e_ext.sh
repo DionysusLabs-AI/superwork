@@ -146,14 +146,24 @@ echo "== 20. 智能协作：一键优化提示词 =="
 OPT=$(call POST "/apps/$KB_APP/optimize-prompt" '{"instruction":"更加严谨并保留引用"}')
 assert_contains "$(echo "$OPT" | jget 'd["prompt"]')" "MOCK 回复" "提示词优化接口返回优化结果"
 
-echo "== 21. 场景包目录与一键安装 =="
-CAT=$(call GET /packs/catalog)
-assert_contains "$(echo "$CAT" | jget '[p["key"] for p in d["items"]]')" "bidding" "内置场景包目录包含 bidding"
-assert_contains "$(echo "$CAT" | jget '[p["key"] for p in d["items"]]')" "contract-review" "内置场景包目录包含 contract-review"
-CATI=$(call POST /packs/catalog/bidding/install "{}")
-assert_eq "$(echo "$CATI" | jget 'd["version"]')" "1.0.0" "从目录一键安装 bidding 场景包"
-assert_contains "$(echo "$CATI" | jget 'd["callables"]')" "workflow://bidding.pipeline" "bidding 场景包导入工作流 callable"
-assert_contains "$(call GET /workflows | jget '[w["ref"] for w in d["items"]]')" "workflow://bidding.pipeline" "bidding 工作流出现在资源列表"
+echo "== 21. 业务插件注册、租户启停与静态 UI =="
+PLUGINS=$(call GET /plugins)
+assert_contains "$(echo "$PLUGINS" | jget '[p["key"] for p in d["items"]]')" "bidding" "插件注册表包含 bidding"
+assert_contains "$(echo "$PLUGINS" | jget '[p["key"] for p in d["items"]]')" "contract-review" "插件注册表包含 contract-review"
+DIS=$(call PUT /plugins/contract-review/tenant '{"enabled":false}')
+assert_eq "$(echo "$DIS" | jget 'd["enabled"]')" "False" "租户可停用插件"
+assert_eq "$(code_of GET /plugins/contract-review/api/reviews)" "403" "停用后插件数据网关拒绝访问（403）"
+EN=$(call PUT /plugins/contract-review/tenant '{"enabled":true}')
+assert_eq "$(echo "$EN" | jget 'd["enabled"]')" "True" "租户可重新启用插件"
+UI_HTML=$(curl -sS "$API/plugin-ui/contract-review/index.html")
+assert_contains "$UI_HTML" "SW_PLUGIN_KEY" "插件静态 UI 经内核代理可访问"
+ADML=$(call GET /admin/plugins)
+assert_contains "$(echo "$ADML" | jget '[p["key"] for p in d["items"] if p["installed"]]')" "contract-review" "插件管理列表包含已安装插件"
+assert_eq "$(code_of POST /admin/plugins/contract-review/uninstall '{}')" "200" "插件可卸载"
+assert_eq "$(code_of GET /plugins/contract-review/api/reviews)" "403" "卸载后插件网关拒绝访问"
+assert_eq "$(code_of POST /admin/plugins/install '{"key":"contract-review"}')" "201" "已配置插件可按 key 重新安装"
+SDK_NEG=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/plugin-sdk/llm/chat" -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"ping"}]}')
+assert_eq "$SDK_NEG" "401" "插件 SDK 无插件身份被拒绝（401）"
 
 echo "== 22. 模型限频（Valkey 固定窗口） =="
 RL_P=$(call POST /model-providers '{"key":"mock-rl","name":"限频测试模型","kind":"mock","model":"mock-rl","model_type":"chat","rate_limits":{"rpm":1}}')

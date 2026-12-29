@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, downloadFile, fmtNum, fmtTime, listOf } from '../api'
-import { Alert, Badge, Field, StatusBadge, toast } from '../ui'
+import { Alert, Badge, Field, Modal, StatusBadge, toast, Select } from '../ui'
 import Icon from '../icons'
 
 export function Usage() {
@@ -27,9 +27,9 @@ export function Usage() {
       <div className="card">
         <div className="row-between" style={{ marginBottom: 10 }}>
           <div className="card-title" style={{ margin: 0 }}>用量明细</div>
-          <select className="input" style={{ width: 160 }} value={by} onChange={(e) => setBy(e.target.value)}>
+          <Select className="input" style={{ width: 160 }} value={by} onChange={(e) => setBy(e.target.value)}>
             <option value="kind">按类型</option><option value="space">按空间</option><option value="app">按应用</option><option value="model">按模型</option><option value="user">按用户</option><option value="day">按日期</option>
-          </select>
+          </Select>
         </div>
         {rows.length === 0 ? <div className="empty">暂无用量数据</div> : (
           <div className="table-wrap">
@@ -59,11 +59,13 @@ export function Permissions() {
   const users = useQuery({ queryKey: ['users'], queryFn: () => api('/users') })
   const spaces = useQuery({ queryKey: ['spaces'], queryFn: () => api('/spaces') })
   const roles = useQuery({ queryKey: ['roles'], queryFn: () => api('/roles') })
+  const resets = useQuery({ queryKey: ['password-resets'], queryFn: () => api('/users/password-resets'), refetchInterval: 15000 })
   const [userForm, setUserForm] = useState({ email: '', display_name: '', password: '', role: 'member' })
   const [spaceForm, setSpaceForm] = useState({ name: '', slug: '' })
   const [member, setMember] = useState({ space_id: '', email: '', role: 'editor' })
   const [msg, setMsg] = useState(''); const [err, setErr] = useState('')
   const [members, setMembers] = useState(null)
+  const [resetTarget, setResetTarget] = useState(null) // { user, request }
 
   const createUser = async () => {
     setErr(''); setMsg('')
@@ -80,17 +82,63 @@ export function Permissions() {
   const viewMembers = async (s) => {
     try { const r = await api(`/spaces/${s.id}/members`); setMembers({ space: s, items: listOf(r) }) } catch (e) { toast(e.message, 'error') }
   }
+  const rejectReset = async (r) => {
+    if (!confirm(`确认忽略 ${r.email} 的密码重置申请？`)) return
+    try {
+      await api(`/users/password-resets/${r.id}/resolve`, { method: 'POST', body: { action: 'reject', note: '管理员已忽略' } })
+      toast('已忽略该申请'); qc.invalidateQueries({ queryKey: ['password-resets'] })
+    } catch (e) { toast(e.message, 'error') }
+  }
+  const resetList = listOf(resets.data)
+  const pendingResets = resetList.filter((r) => r.status === 'pending')
+
   return (
     <div className="stack">
-      <div className="page-head"><div><h1>权限管理</h1><p>用户 / 角色 / 权限点 + 空间成员；数据权限按租户 → 空间 → 资源三级 + 数据集密级过滤（data_scope 由服务端计算，不信任模型输出）。</p></div></div>
+      <div className="page-head"><div><h1>权限管理</h1><p>账号、角色与空间成员管理；用户忘记密码时在此审批重置申请并设置临时密码。数据权限按租户 → 空间 → 资源三级 + 数据集密级过滤（data_scope 由服务端计算，不信任模型输出）。</p></div></div>
       {msg && <Alert kind="ok">{msg}</Alert>}{err && <Alert kind="error">{err}</Alert>}
+
+      {pendingResets.length > 0 && (
+        <div className="card reset-card">
+          <div className="row-between" style={{ marginBottom: 10 }}>
+            <div><div className="card-title" style={{ margin: 0 }}>密码重置申请 <span className="count">{pendingResets.length} 条待处理</span></div><div className="small muted" style={{ marginTop: 2 }}>用户在登录页「忘记密码」提交；核实身份后重置临时密码并线下告知用户。</div></div>
+            <button className="btn btn-sm" onClick={() => resets.refetch()}><Icon name="refresh" size={13} />刷新</button>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>用户</th><th>邮箱</th><th>补充说明</th><th>申请时间</th><th>操作</th></tr></thead>
+              <tbody>
+                {pendingResets.map((r) => (
+                  <tr key={r.id}>
+                    <td><b>{r.display_name || '—'}</b></td>
+                    <td>{r.email}</td>
+                    <td className="small muted">{r.note || '—'}</td>
+                    <td className="small muted nowrap">{fmtTime(r.requested_at)}</td>
+                    <td className="actions-cell">
+                      <button className="btn btn-sm btn-primary" onClick={() => setResetTarget({ user: { id: r.user_id, email: r.email, display_name: r.display_name }, request: r })}>重置密码</button>{' '}
+                      <button className="btn btn-sm btn-danger" onClick={() => rejectReset(r)}>忽略</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-2">
         <div className="card">
           <div className="card-title">用户（{listOf(users.data).length}）</div>
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>邮箱</th><th>姓名</th><th>状态</th></tr></thead>
-              <tbody>{listOf(users.data).map((u) => <tr key={u.id}><td>{u.email}</td><td>{u.display_name}</td><td><StatusBadge status={u.status} /></td></tr>)}</tbody>
+              <thead><tr><th>邮箱</th><th>姓名</th><th>状态</th><th style={{ width: 96 }}>操作</th></tr></thead>
+              <tbody>
+                {listOf(users.data).map((u) => (
+                  <tr key={u.id}>
+                    <td>{u.email}</td><td>{u.display_name}</td><td><StatusBadge status={u.status} /></td>
+                    <td><button className="btn btn-sm" onClick={() => setResetTarget({ user: u, request: null })}>重置密码</button></td>
+                  </tr>
+                ))}
+              </tbody>
             </table>
           </div>
           <div className="divider" style={{ margin: '14px 0' }} />
@@ -99,7 +147,7 @@ export function Permissions() {
             <Field label="邮箱"><input className="input" value={userForm.email} onChange={(e) => setUserForm({ ...userForm, email: e.target.value })} placeholder="user@company.com" /></Field>
             <Field label="姓名"><input className="input" value={userForm.display_name} onChange={(e) => setUserForm({ ...userForm, display_name: e.target.value })} /></Field>
             <Field label="初始密码（≥8 位）"><input className="input" type="password" value={userForm.password} onChange={(e) => setUserForm({ ...userForm, password: e.target.value })} /></Field>
-            <Field label="租户角色"><select className="input" value={userForm.role} onChange={(e) => setUserForm({ ...userForm, role: e.target.value })}><option value="member">member（成员）</option><option value="admin">admin（管理员）</option></select></Field>
+            <Field label="租户角色"><Select className="input" value={userForm.role} onChange={(e) => setUserForm({ ...userForm, role: e.target.value })}><option value="member">member（成员）</option><option value="admin">admin（管理员）</option></Select></Field>
           </div>
           <button className="btn btn-primary" onClick={createUser}>创建用户</button>
         </div>
@@ -131,13 +179,36 @@ export function Permissions() {
           <div className="divider" style={{ margin: '14px 0' }} />
           <div className="section-title">添加空间成员</div>
           <div className="form-row">
-            <Field label="空间"><select className="input" value={member.space_id} onChange={(e) => setMember({ ...member, space_id: e.target.value })}><option value="">选择空间</option>{listOf(spaces.data).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
+            <Field label="空间"><Select className="input" value={member.space_id} onChange={(e) => setMember({ ...member, space_id: e.target.value })}><option value="">选择空间</option>{listOf(spaces.data).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></Field>
             <Field label="用户邮箱"><input className="input" value={member.email} onChange={(e) => setMember({ ...member, email: e.target.value })} /></Field>
-            <Field label="空间角色"><select className="input" value={member.role} onChange={(e) => setMember({ ...member, role: e.target.value })}><option value="admin">admin</option><option value="editor">editor</option><option value="viewer">viewer（只读）</option></select></Field>
+            <Field label="空间角色"><Select className="input" value={member.role} onChange={(e) => setMember({ ...member, role: e.target.value })}><option value="admin">admin（管理）</option><option value="editor">editor（构建者）</option><option value="member">member（使用者）</option><option value="viewer">viewer（只读观察者）</option></Select></Field>
           </div>
           <button className="btn" onClick={addMember} disabled={!member.space_id || !member.email}>添加成员</button>
         </div>
       </div>
+
+      {resetList.length > 0 && (
+        <div className="card">
+          <div className="card-title">密码重置记录</div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>用户</th><th>状态</th><th>申请时间</th><th>处理时间</th><th>处理人</th><th>备注</th></tr></thead>
+              <tbody>
+                {resetList.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.email}</td>
+                    <td><Badge tone={r.status === 'pending' ? 'warn' : r.status === 'resolved' ? 'ok' : 'muted'}>{r.status === 'pending' ? '待处理' : r.status === 'resolved' ? '已重置' : '已忽略'}</Badge></td>
+                    <td className="small muted nowrap">{fmtTime(r.requested_at)}</td>
+                    <td className="small muted nowrap">{r.resolved_at ? fmtTime(r.resolved_at) : '—'}</td>
+                    <td className="small muted">{r.resolved_by || '—'}</td>
+                    <td className="small muted">{r.resolve_note || r.note || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <div className="card-title">角色与权限点（RBAC）</div>
@@ -156,7 +227,82 @@ export function Permissions() {
           ))}
         </div>
       </div>
+
+      {resetTarget && (
+        <ResetPasswordModal
+          target={resetTarget}
+          onClose={() => setResetTarget(null)}
+          onDone={() => { qc.invalidateQueries({ queryKey: ['password-resets'] }); qc.invalidateQueries({ queryKey: ['users'] }) }}
+        />
+      )}
     </div>
+  )
+}
+
+function ResetPasswordModal({ target, onClose, onDone }) {
+  const gen = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
+    let s = 'Sw@'
+    for (let i = 0; i < 7; i++) s += chars[Math.floor(Math.random() * chars.length)]
+    return s
+  }
+  const [pwd, setPwd] = useState(gen)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
+  const copy = () => {
+    if (navigator.clipboard) navigator.clipboard.writeText(pwd).then(() => toast('临时密码已复制')).catch(() => {})
+    else toast('当前环境不支持一键复制，请手动选择复制', 'error')
+  }
+  const submit = async (e) => {
+    e.preventDefault(); setErr('')
+    if (pwd.length < 8) { setErr('临时密码至少 8 位'); return }
+    setBusy(true)
+    try {
+      if (target.request) {
+        await api(`/users/password-resets/${target.request.id}/resolve`, { method: 'POST', body: { action: 'reset', new_password: pwd, note: '管理员已重置密码' } })
+      } else {
+        await api(`/users/${target.user.id}/reset-password`, { method: 'POST', body: { new_password: pwd } })
+      }
+      setDone(true); onDone?.(); toast('密码已重置')
+    } catch (e2) { setErr(e2.message) } finally { setBusy(false) }
+  }
+  const u = target.user
+  return (
+    <Modal title="重置用户密码" onClose={onClose} narrow>
+      {done ? (
+        <div>
+          <Alert kind="ok">已重置 <b>{u.email}</b> 的密码，请将下方临时密码线下告知用户，并提醒登录后立即修改。</Alert>
+          <div className="reset-done-box">
+            <div className="small muted">临时密码（仅本次显示）</div>
+            <div className="row" style={{ marginTop: 6 }}>
+              <code className="reset-pwd">{pwd}</code>
+              <button className="btn btn-sm" onClick={copy}>复制</button>
+            </div>
+          </div>
+          <div className="modal-actions"><button className="btn btn-primary" onClick={onClose}>完成</button></div>
+        </div>
+      ) : (
+        <form onSubmit={submit}>
+          {err && <><Alert kind="error">{err}</Alert><div style={{ height: 12 }} /></>}
+          <div className="reset-target">
+            <span className="avatar">{(u.display_name || u.email || 'U').slice(0, 1).toUpperCase()}</span>
+            <div><div className="fw600">{u.display_name || '用户'}</div><div className="small muted">{u.email}</div></div>
+          </div>
+          {target.request?.note && <div className="small muted" style={{ marginBottom: 12 }}>用户说明：{target.request.note}</div>}
+          <Field label="新的临时密码（至少 8 位）" hint="重置后该用户所有待处理的密码重置申请将一并关闭">
+            <div className="row" style={{ flexWrap: 'nowrap' }}>
+              <input className="input mono" value={pwd} onChange={(e) => setPwd(e.target.value)} />
+              <button type="button" className="btn" onClick={() => setPwd(gen())}>重新生成</button>
+            </div>
+          </Field>
+          <div className="modal-actions">
+            <button type="button" className="btn" onClick={onClose}>取消</button>
+            <button className="btn btn-primary" disabled={busy}>{busy ? '重置中...' : '确认重置密码'}</button>
+          </div>
+        </form>
+      )}
+    </Modal>
   )
 }
 
@@ -164,11 +310,37 @@ export function Ops() {
   const qc = useQueryClient()
   const rules = useQuery({ queryKey: ['alert-rules'], queryFn: () => api('/alert-rules') })
   const alerts = useQuery({ queryKey: ['alerts'], queryFn: () => api('/alerts') })
-  const packs = useQuery({ queryKey: ['packs'], queryFn: () => api('/packs') })
-  const catalog = useQuery({ queryKey: ['pack-catalog'], queryFn: () => api('/packs/catalog') })
+  const pluginsQ = useQuery({ queryKey: ['plugins'], queryFn: () => api('/plugins') })
   const lic = useQuery({ queryKey: ['license'], queryFn: () => api('/license/status') })
   const info = useQuery({ queryKey: ['sysinfo'], queryFn: () => api('/system/info') })
   const featQ = useQuery({ queryKey: ['admin-features'], queryFn: () => api('/admin/features') })
+  const providersQ = useQuery({ queryKey: ['providers'], queryFn: () => api('/model-providers') })
+  const deptsQ = useQuery({ queryKey: ['departments'], queryFn: () => api('/departments') })
+  const [orgForm, setOrgForm] = useState({ name: '', parent_id: '' })
+  const [orgDept, setOrgDept] = useState('')
+  const [orgEmail, setOrgEmail] = useState('')
+  const deptMembersQ = useQuery({ queryKey: ['dept-members', orgDept], queryFn: () => api(`/departments/${orgDept}/members`), enabled: !!orgDept })
+  const createDept = async () => {
+    if (!orgForm.name.trim()) { toast('请输入部门名称', 'error'); return }
+    try {
+      await api('/departments', { method: 'POST', body: { name: orgForm.name.trim(), parent_id: orgForm.parent_id || '' } })
+      setOrgForm({ name: '', parent_id: '' }); qc.invalidateQueries({ queryKey: ['departments'] }); toast('部门已创建')
+    } catch (e) { toast(e.message, 'error') }
+  }
+  const deleteDept = async (d) => {
+    if (!confirm(`确认删除部门「${d.name}」？其成员关系将一并移除。`)) return
+    try { await api(`/departments/${d.id}`, { method: 'DELETE' }); if (orgDept === d.id) setOrgDept(''); qc.invalidateQueries({ queryKey: ['departments'] }) } catch (e) { toast(e.message, 'error') }
+  }
+  const addDeptMember = async () => {
+    if (!orgDept || !orgEmail.trim()) { toast('请填写成员邮箱', 'error'); return }
+    try {
+      await api(`/departments/${orgDept}/members`, { method: 'POST', body: { email: orgEmail.trim() } })
+      setOrgEmail(''); qc.invalidateQueries({ queryKey: ['dept-members', orgDept] }); qc.invalidateQueries({ queryKey: ['departments'] }); toast('成员已加入部门')
+    } catch (e) { toast(e.message, 'error') }
+  }
+  const removeDeptMember = async (uid) => {
+    try { await api(`/departments/${orgDept}/members/${uid}`, { method: 'DELETE' }); qc.invalidateQueries({ queryKey: ['dept-members', orgDept] }); qc.invalidateQueries({ queryKey: ['departments'] }) } catch (e) { toast(e.message, 'error') }
+  }
   const [featSaving, setFeatSaving] = useState('')
   const feat = featQ.data?.features || {}
   const sandboxReady = !!featQ.data?.sandbox_configured
@@ -178,44 +350,36 @@ export function Ops() {
       const r = await api('/admin/features', { method: 'PUT', body: { features: { [key]: val } } })
       qc.setQueryData(['admin-features'], r)
       qc.invalidateQueries({ queryKey: ['me'] })
-      setMsg(`${val ? '已开启' : '已关闭'}：${{ code_enabled: '代码执行', claw_enabled: '本地隔离工作区', multi_agent_enabled: '多 Agent 协同' }[key]}`)
+      setMsg(`${val ? '已开启' : '已关闭'}：${{ code_enabled: '代码执行', claw_enabled: '本地隔离工作区', multi_agent_enabled: '多 Agent 协同', agent_exec_enabled: '普通成员执行能力', sandbox_bash_enabled: '沙箱命令执行' }[key] || key}`)
+    } catch (e) { setErr(e.message) } finally { setFeatSaving('') }
+  }
+  const savePolicy = async (patch, label) => {
+    setFeatSaving('policy'); setErr(''); setMsg('')
+    try {
+      const r = await api('/admin/features', { method: 'PUT', body: { features: patch } })
+      qc.setQueryData(['admin-features'], r)
+      qc.invalidateQueries({ queryKey: ['me'] })
+      setMsg('已保存：' + label)
     } catch (e) { setErr(e.message) } finally { setFeatSaving('') }
   }
   const [rule, setRule] = useState({ name: '', metric: 'error_rate', comparator: 'gt', threshold: 0.2, window_seconds: 300 })
   const [licStr, setLicStr] = useState('')
   const [msg, setMsg] = useState(''); const [err, setErr] = useState('')
-  const [installing, setInstalling] = useState('')
 
   const createRule = async () => {
     setErr(''); setMsg('')
     if (!rule.name.trim()) { setErr('请输入告警规则名称'); return }
     try { await api('/alert-rules', { method: 'POST', body: rule }); setMsg('告警规则已创建'); setRule({ ...rule, name: '' }); qc.invalidateQueries({ queryKey: ['alert-rules'] }) } catch (e) { setErr(e.message) }
   }
-  const installCatalog = async (key) => {
-    setErr(''); setMsg(''); setInstalling(key)
-    try {
-      const r = await api(`/packs/catalog/${key}/install`, { method: 'POST' })
-      setMsg(`场景包 ${r.key}@${r.version} 已安装，导入 ${r.callables.length} 个 callable`)
-      qc.invalidateQueries({ queryKey: ['packs'] }); qc.invalidateQueries({ queryKey: ['callables'] })
-    } catch (e) { setErr(e.message) } finally { setInstalling('') }
-  }
-  const rollbackPack = async (key) => {
-    if (!confirm(`确认回滚场景包 ${key} 到上一版本？`)) return
-    setErr(''); setMsg('')
-    try { const r = await api(`/packs/${key}/rollback`, { method: 'POST' }); setMsg(`已回滚 ${key} 到 v${r.version}`); qc.invalidateQueries({ queryKey: ['packs'] }) } catch (e) { setErr(e.message) }
-  }
   const activate = async () => {
     setErr(''); setMsg('')
     try { await api('/license/activate', { method: 'POST', body: { license: licStr } }); setMsg('许可证已激活'); setLicStr(''); qc.invalidateQueries({ queryKey: ['license'] }) } catch (e) { setErr(e.message) }
   }
 
-  const installed = Object.fromEntries(listOf(packs.data).map((p) => [p.key, p]))
-  const catalogItems = listOf(catalog.data)
-
   return (
     <div className="stack">
       <div className="page-head">
-        <div><h1>运维管理</h1><p>告警规则与历史、场景包安装/升级/回滚、离线许可证、系统自检。Prometheus 指标暴露于内网 :9090/metrics。</p></div>
+        <div><h1>运维管理</h1><p>告警规则与历史、业务插件（启停/刷新注册）、离线许可证、系统自检。Prometheus 指标暴露于内网 :9090/metrics。</p></div>
       </div>
       {msg && <Alert kind="ok">{msg}</Alert>}{err && <Alert kind="error">{err}</Alert>}
 
@@ -228,48 +392,118 @@ export function Ops() {
           {sandboxReady ? <Badge tone="ok">代码沙箱服务已连接</Badge> : <Badge tone="warn">代码沙箱未部署</Badge>}
         </div>
         {!sandboxReady && <Alert kind="warn">未检测到代码沙箱服务（SANDBOX_URL 为空）：即使开启「代码执行」，Python 代码节点与代码解释器也无法运行。请使用 compose 启用 code profile 并配置 SANDBOX_URL=http://code-sandboxd:8000。</Alert>}
-        {['code_enabled', 'claw_enabled', 'multi_agent_enabled'].map((key) => {
+        {['code_enabled', 'agent_exec_enabled', 'sandbox_bash_enabled', 'claw_enabled', 'multi_agent_enabled'].map((key) => {
           const meta = {
-            code_enabled: ['代码执行（Python 沙箱）', 'Workflow 代码节点与 Agent 代码解释器；独立无外网容器、只读根文件系统、512MB 内存、单次 ≤30s，产物可下载；相关应用发布强制审批。关闭后代码节点/代码解释器/本地工作区（Claw）均不可用。'],
+            code_enabled: ['代码执行（Python 沙箱）', 'Workflow 代码节点与 Agent 代码解释器；独立无外网容器、只读根文件系统、单次 ≤120s（部署可配），产物可下载。关闭后代码节点/代码解释器/本地工作区（Claw）均不可用。'],
+            agent_exec_enabled: ['普通成员执行能力', '开启后，空间角色为 member 的员工可在智能工作台使用 Python 沙箱、沙箱文件读写、文档生成与管理员白名单内的连接器（无需构建者权限）；写外部系统的操作仍需审批。'],
+            sandbox_bash_enabled: ['沙箱命令执行（Bash）', '允许执行助手在隔离工作区运行 shell 命令（无外网、仅工作区可见）；关闭后仅保留 Python 与文件工具。'],
             claw_enabled: ['本地隔离工作区（Claw）', 'Agent 在隔离工作区内使用 Read/Write/Edit/Glob/Grep/Bash 内置工具；写操作与 Bash 走审批，离线禁用联网。'],
             multi_agent_enabled: ['多 Agent 协同', '主控 Agent 可委派子 Agent（≤20）并行/串联完成子任务，带深度与预算限制。'],
           }[key]
-          const on = !!feat[key]
+          const on = key === 'sandbox_bash_enabled' ? feat[key] !== false : !!feat[key]
+          const disabled = featSaving === key || key === 'sandbox_bash_enabled' || ((key === 'code_enabled' || key === 'agent_exec_enabled') && !sandboxReady && !on)
           return (
             <div key={key} className="cap-switch-row">
               <div style={{ minWidth: 0 }}>
                 <div className="fw600">{meta[0]} <span className="mono small muted">{key}</span></div>
                 <div className="small muted" style={{ marginTop: 2 }}>{meta[1]}</div>
               </div>
-              <button type="button" className={`pro-toggle ${on ? 'on' : ''}`} disabled={featSaving === key || (key === 'code_enabled' && !sandboxReady && !on)} onClick={() => toggleFeature(key, !on)} title={key === 'code_enabled' && !sandboxReady ? '代码沙箱未部署，无法开启' : ''}>
+              <button type="button" className={`pro-toggle ${on ? 'on' : ''}`} disabled={disabled} onClick={() => toggleFeature(key, !on)} title={key === 'sandbox_bash_enabled' ? '随沙箱策略生效，默认开启' : (disabled && !sandboxReady ? '代码沙箱未部署，无法开启' : '')}>
                 <span>{featSaving === key ? '保存中...' : on ? '已开启' : '未开启'}</span><span className="switch"><i /></span>
               </button>
             </div>
           )
         })}
-        <div className="small muted" style={{ marginTop: 10 }}>代码能力仅对专业模式用户暴露入口；<Link to="/code">查看代码沙箱状态与审计 →</Link></div>
+        <div className="cap-switch-row">
+          <div style={{ minWidth: 0 }}>
+            <div className="fw600">沙箱内执行审批策略 <span className="mono small muted">sandbox_exec_policy</span></div>
+            <div className="small muted" style={{ marginTop: 2 }}>自动放行：沙箱内 Python / 文件 / Bash（无外网、工作区隔离）直接执行并记审计与配额；需审批：每次执行前挂起等待审批（仅构建者/管理员可批）。外部系统写操作始终强制审批。</div>
+          </div>
+          <Select className="input" style={{ width: 190 }} value={feat.sandbox_exec_policy || 'auto'} disabled={featSaving === 'policy'} onChange={(e) => savePolicy({ sandbox_exec_policy: e.target.value }, e.target.value === 'auto' ? '沙箱内执行自动放行' : '沙箱内执行需人工审批')}>
+            <option value="auto">自动放行（auto）</option>
+            <option value="approve">需审批（approve）</option>
+          </Select>
+        </div>
+        <div className="cap-switch-row">
+          <div style={{ minWidth: 0 }}>
+            <div className="fw600">工作台默认模型 <span className="mono small muted">workbench_model</span></div>
+            <div className="small muted" style={{ marginTop: 2 }}>设置「SuperWork 助手」使用的模型（留空则使用租户默认 chat 模型）。保存后下一次对话生效。</div>
+          </div>
+          <Select className="input" style={{ width: 230 }} value={feat.workbench_model || ''} disabled={featSaving === 'policy'} onChange={(e) => savePolicy({ workbench_model: e.target.value }, e.target.value || '租户默认模型')}>
+            <option value="">租户默认模型</option>
+            {listOf(providersQ.data).filter((p) => p.model_type === 'chat').map((p) => <option key={p.id} value={p.key}>{p.key} · {p.model || p.kind}</option>)}
+          </Select>
+        </div>
+        <div className="small muted" style={{ marginTop: 10 }}>代码/执行能力入口按角色与开关展示；普通成员需分配到空间的 member 角色。<Link to="/code">查看代码沙箱状态与审计 →</Link></div>
       </div>
 
       <div className="card">
         <div className="row-between" style={{ marginBottom: 12 }}>
-          <div><div className="card-title" style={{ margin: 0 }}>场景包（Pack）</div><div className="small muted" style={{ marginTop: 2 }}>行业能力以可安装包交付：manifest 声明 requires.core/contracts/capabilities，导入 callables 并记录版本；支持升级与回滚。</div></div>
-          <Badge tone="info">已安装 {listOf(packs.data).length}</Badge>
+          <div><div className="card-title" style={{ margin: 0 }}>组织架构（部门）</div><div className="small muted" style={{ marginTop: 2 }}>部门用于文档管理与知识库的可见范围控制：成员只能看到「全租户可见」「本部门可见」或被显式授权的文档/知识库；并与外部 SSO 部门可映射。</div></div>
+          <Badge tone="info">{listOf(deptsQ.data).length} 个部门</Badge>
         </div>
-        {catalogItems.length === 0 ? <div className="empty">未发现内置场景包目录</div> : (
-          <div className="grid grid-2">
-            {catalogItems.map((c) => (
-              <div key={c.key} className="pack-card">
-                <div className="pk-head">
-                  <div className="row"><b style={{ fontSize: 15 }}>{c.title || c.key}</b><code className="small muted">{c.key}</code></div>
-                  <Badge tone={installed[c.key] ? 'ok' : 'muted'}>{installed[c.key] ? `已安装 v${installed[c.key].version}` : `v${c.version}`}</Badge>
+        <div className="grid grid-2" style={{ gap: 16 }}>
+          <div>
+            <div className="row" style={{ gap: 8, alignItems: 'flex-end', marginBottom: 10 }}>
+              <div style={{ flex: 1 }}><Field label="新部门名称"><input className="input" value={orgForm.name} onChange={(e) => setOrgForm({ ...orgForm, name: e.target.value })} placeholder="如 法务部 / 财务部 / 采购中心" /></Field></div>
+              <div style={{ width: 150 }}><Field label="上级部门"><Select className="input" value={orgForm.parent_id} onChange={(e) => setOrgForm({ ...orgForm, parent_id: e.target.value })}><option value="">根部门</option>{listOf(deptsQ.data).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field></div>
+              <button className="btn btn-primary" style={{ marginBottom: 14 }} onClick={createDept}>创建部门</button>
+            </div>
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>部门</th><th>成员</th><th style={{ width: 150 }}>操作</th></tr></thead>
+                <tbody>
+                  {listOf(deptsQ.data).length === 0 && <tr><td colSpan={3} className="small muted">暂无部门，请先创建</td></tr>}
+                  {listOf(deptsQ.data).map((d) => {
+                    const parent = listOf(deptsQ.data).find((x) => x.id === d.parent_id)
+                    return (
+                      <tr key={d.id}>
+                        <td><b>{d.name}</b>{parent && <span className="small muted"> · 上级：{parent.name}</span>}</td>
+                        <td>{d.member_count ?? 0}</td>
+                        <td><div className="row" style={{ gap: 6 }}><button className="btn btn-sm" onClick={() => setOrgDept(d.id)}>管理成员</button><button className="btn btn-sm btn-danger" onClick={() => deleteDept(d)}>删除</button></div></td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            {orgDept ? (
+              <>
+                <div className="ae-picker-title" style={{ marginBottom: 8 }}><span>部门成员 · {listOf(deptsQ.data).find((d) => d.id === orgDept)?.name}</span></div>
+                <div className="row" style={{ gap: 8, marginBottom: 10 }}>
+                  <input className="input" style={{ flex: 1 }} placeholder="成员邮箱（需已存在账号）" value={orgEmail} onChange={(e) => setOrgEmail(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addDeptMember() }} />
+                  <button className="btn" onClick={addDeptMember}>加入部门</button>
                 </div>
-                <div className="small muted">要求内核 {c.requires_core || '—'} · 包含 {c.callable_cnt} 个 callable{c.license ? ` · 授权 ${c.license}` : ''}</div>
-                <div className="row" style={{ marginTop: 4 }}>
-                  {installed[c.key]
-                    ? <button className="btn btn-sm" onClick={() => rollbackPack(c.key)} disabled={!installed[c.key].version}>回滚上一版本</button>
-                    : <button className="btn btn-sm btn-primary" onClick={() => installCatalog(c.key)} disabled={installing === c.key}>{installing === c.key ? '安装中...' : '一键安装'}</button>}
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead><tr><th>成员</th><th>邮箱</th><th></th></tr></thead>
+                    <tbody>
+                      {listOf(deptMembersQ.data).length === 0 && <tr><td colSpan={3} className="small muted">该部门暂无成员</td></tr>}
+                      {listOf(deptMembersQ.data).map((m) => (
+                        <tr key={m.user_id}><td>{m.display_name || '-'}</td><td className="small muted">{m.email}</td><td><button className="btn btn-sm btn-ghost" onClick={() => removeDeptMember(m.user_id)}>移出</button></td></tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              </div>
+              </>
+            ) : (
+              <div className="empty" style={{ padding: 24 }}>选择左侧部门的「管理成员」查看或调整部门成员</div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="row-between" style={{ marginBottom: 10 }}>
+          <div><div className="card-title" style={{ margin: 0 }}>业务插件（Plugins）</div><div className="small muted" style={{ marginTop: 2 }}>插件的安装、卸载、启停与重载已统一迁移到「插件管理」页面。</div></div>
+          <Link className="btn btn-sm btn-primary" to="/plugins">前往插件管理</Link>
+        </div>
+        {listOf(pluginsQ.data).length === 0 ? <div className="empty">当前租户没有已启用的插件</div> : (
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {listOf(pluginsQ.data).map((p) => (
+              <Link key={p.key} className="btn btn-sm" to={`/plugins/${p.key}`}>{p.title} <span className="muted">v{p.version}</span></Link>
             ))}
           </div>
         )}
@@ -280,8 +514,8 @@ export function Ops() {
           <div className="card-title">告警规则</div>
           <div className="form-row">
             <Field label="名称"><input className="input" value={rule.name} onChange={(e) => setRule({ ...rule, name: e.target.value })} placeholder="如 错误率告警" /></Field>
-            <Field label="指标"><select className="input" value={rule.metric} onChange={(e) => setRule({ ...rule, metric: e.target.value })}><option value="error_rate">错误率</option><option value="p95_latency_ms">P95 延迟(ms)</option><option value="pu">Token 用量</option></select></Field>
-            <Field label="比较"><select className="input" value={rule.comparator} onChange={(e) => setRule({ ...rule, comparator: e.target.value })}><option value="gt">&gt;</option><option value="gte">&ge;</option><option value="lt">&lt;</option><option value="lte">&le;</option></select></Field>
+            <Field label="指标"><Select className="input" value={rule.metric} onChange={(e) => setRule({ ...rule, metric: e.target.value })}><option value="error_rate">错误率</option><option value="p95_latency_ms">P95 延迟(ms)</option><option value="pu">Token 用量</option></Select></Field>
+            <Field label="比较"><Select className="input" value={rule.comparator} onChange={(e) => setRule({ ...rule, comparator: e.target.value })}><option value="gt">&gt;</option><option value="gte">&ge;</option><option value="lt">&lt;</option><option value="lte">&le;</option></Select></Field>
             <Field label="阈值"><input className="input" type="number" step="0.01" value={rule.threshold} onChange={(e) => setRule({ ...rule, threshold: Number(e.target.value) })} /></Field>
             <Field label="窗口(秒)"><input className="input" type="number" value={rule.window_seconds} onChange={(e) => setRule({ ...rule, window_seconds: Number(e.target.value) })} /></Field>
           </div>
@@ -323,7 +557,7 @@ export function Ops() {
               <dt>中文全文</dt><dd><Badge tone="info">{info.data?.text_search === 'zhparser' ? 'zhparser' : 'bigram 回退（simple）'}</Badge></dd>
               <dt>运行 / 就绪</dt><dd><a href="/readyz" target="_blank" rel="noreferrer">/readyz</a> · <a href="/healthz" target="_blank" rel="noreferrer">/healthz</a></dd>
               <dt>Prometheus</dt><dd><code>http://127.0.0.1:9090/metrics</code></dd>
-              <dt>已安装场景包</dt><dd>{listOf(packs.data).map((p) => <span key={p.id} className="tag">{p.key} v{p.version}</span>)}</dd>
+              <dt>已注册插件</dt><dd>{listOf(pluginsQ.data).map((p) => <span key={p.key} className="tag">{p.key} v{p.version}</span>)}</dd>
             </div>
           </div>
         </div>

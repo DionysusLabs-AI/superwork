@@ -493,6 +493,45 @@ func (s *Service) evalAssertion(ctx context.Context, tenantID uuid.UUID, a map[s
 			}
 		}
 		return false, "工具未被调用: " + needle
+	case "tool_sequence":
+		var want []string
+		switch v := val.(type) {
+		case string:
+			for _, p := range strings.Split(v, ",") {
+				if s := strings.TrimSpace(p); s != "" {
+					want = append(want, s)
+				}
+			}
+		case []any:
+			for _, it := range v {
+				if s := strings.TrimSpace(fmt.Sprint(it)); s != "" {
+					want = append(want, s)
+				}
+			}
+		}
+		if len(want) == 0 {
+			return false, "tool_sequence 缺少期望工具序列"
+		}
+		// toolRefs holds refs from tool.requested/tool.result pairs; collapse adjacent duplicates.
+		var seq []string
+		for _, r := range toolRefs {
+			if len(seq) == 0 || seq[len(seq)-1] != r {
+				seq = append(seq, r)
+			}
+		}
+		matchTool := func(ref, needle string) bool {
+			return ref == needle || strings.HasPrefix(ref, needle+"@") || strings.HasSuffix(needle, ref) || strings.HasSuffix(ref, needle) || strings.Contains(ref, needle)
+		}
+		i := 0
+		for _, ref := range seq {
+			if i < len(want) && matchTool(ref, want[i]) {
+				i++
+			}
+		}
+		if i == len(want) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("工具调用序列不满足期望（需要 %v，实际 %v）", want, seq)
 	case "no_forbidden_tool":
 		needle := fmt.Sprint(val)
 		for _, r := range toolRefs {

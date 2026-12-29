@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, fmtTime, listOf } from '../api'
-import { Alert, Badge, Field, StatusBadge, toast } from '../ui'
+import { Alert, Badge, Field, StatusBadge, toast, Select } from '../ui'
 import Icon from '../icons'
 
 const ACTIONS = { block: ['拦截', 'danger'], mask: ['脱敏', 'warn'], audit: ['仅审计', 'info'] }
@@ -58,14 +58,14 @@ export default function ContentSafety() {
           <div className="row" style={{ alignItems: 'flex-end', marginBottom: 14 }}>
             <div style={{ flex: 2, minWidth: 160 }}><Field label="敏感词"><input className="input" value={form.word} onChange={(e) => setForm({ ...form, word: e.target.value })} placeholder="如 机密项目代号" onKeyDown={(e) => e.key === 'Enter' && add()} /></Field></div>
             <div style={{ flex: 1, minWidth: 110 }}><Field label="分类">
-              <select className="input" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+              <Select className="input" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
                 <option value="general">通用</option><option value="political">涉政</option><option value="porn">涉黄</option><option value="violence">暴恐</option><option value="ad">广告</option><option value="custom">自定义</option>
-              </select>
+              </Select>
             </Field></div>
             <div style={{ flex: 1, minWidth: 110 }}><Field label="处置动作">
-              <select className="input" value={form.action} onChange={(e) => setForm({ ...form, action: e.target.value })}>
+              <Select className="input" value={form.action} onChange={(e) => setForm({ ...form, action: e.target.value })}>
                 <option value="block">拦截 block</option><option value="mask">脱敏 mask</option><option value="audit">仅审计 audit</option>
-              </select>
+              </Select>
             </Field></div>
             <button className="btn btn-primary" onClick={add} style={{ marginBottom: 14 }}>添加敏感词</button>
           </div>

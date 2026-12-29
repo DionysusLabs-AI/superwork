@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, fmtTime, listOf, waitRun } from '../api'
-import { Alert, Badge, Field, Json, JsonEditor, Modal, StatusBadge, toast } from '../ui'
+import { Alert, Badge, Field, Json, JsonEditor, Modal, StatusBadge, toast, Select } from '../ui'
 import Icon from '../icons'
 
 const EMPTY = { key: '', title: '', description: '', instruction: '', model: '', allowed: [], sub_agents: [], builtin_tools: [], memory_stores: [], schema: '' }
@@ -168,10 +168,10 @@ export default function Agents() {
             <Field label="标识 key" hint="仅字母数字 _ . -，创建后不可改"><input className="input" value={form.key} disabled={!!editing} onChange={(e) => setForm({ ...form, key: e.target.value })} placeholder="如 erp.assistant" /></Field>
             <Field label="名称"><input className="input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="如 ERP 业务助手" /></Field>
             <Field label="模型">
-              <select className="input" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })}>
+              <Select className="input" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })}>
                 <option value="">使用租户默认 chat 模型</option>
                 {chatModels.map((p) => <option key={p.id} value={p.key}>{p.key} · {p.model || p.kind}</option>)}
-              </select>
+              </Select>
             </Field>
           </div>
           <Field label="描述"><input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field>

@@ -1,6 +1,7 @@
 # go
 /bin/
 /dist/
+/swpack
 *.exe
 *.test
 *.out
@@ -43,3 +44,8 @@ Thumbs.db
 # ui screenshots
 web/.shots/
 e2e/shots/
+e2e/shots*/
+site/.preview/
+
+# workspace-local agent data
+.workbuddy/

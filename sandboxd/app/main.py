@@ -30,13 +30,17 @@ from pydantic import BaseModel, Field
 
 TOKEN = os.environ.get("SANDBOX_TOKEN", "superwork-sandbox-token")
 WORKSPACE = Path(os.environ.get("SANDBOX_WORKSPACE", "/workspace")).resolve()
-MAX_TIMEOUT_MS = int(os.environ.get("SANDBOX_MAX_TIMEOUT_MS", "30000"))
-DEFAULT_TIMEOUT_MS = int(os.environ.get("SANDBOX_DEFAULT_TIMEOUT_MS", "10000"))
-MAX_OUTPUT = int(os.environ.get("SANDBOX_MAX_OUTPUT_BYTES", "65536"))
+MAX_TIMEOUT_MS = int(os.environ.get("SANDBOX_MAX_TIMEOUT_MS", "120000"))
+DEFAULT_TIMEOUT_MS = int(os.environ.get("SANDBOX_DEFAULT_TIMEOUT_MS", "30000"))
+MAX_OUTPUT = int(os.environ.get("SANDBOX_MAX_OUTPUT_BYTES", "262144"))
 MAX_CODE = 64 * 1024
 MAX_FILE = 20 * 1024 * 1024
-MAX_TOTAL_ARTIFACTS = 20 * 1024 * 1024
-MAX_ARTIFACTS = 20
+MAX_TOTAL_ARTIFACTS = int(os.environ.get("SANDBOX_MAX_TOTAL_ARTIFACTS", str(100 * 1024 * 1024)))
+MAX_ARTIFACTS = int(os.environ.get("SANDBOX_MAX_ARTIFACTS", "50"))
+
+# Headless plotting defaults (matplotlib is optional in the image).
+os.environ.setdefault("MPLBACKEND", "Agg")
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/mpl")
 
 app = FastAPI(title="SuperWork code-sandboxd", version="1.0.0", docs_url=None, redoc_url=None, openapi_url=None)
 

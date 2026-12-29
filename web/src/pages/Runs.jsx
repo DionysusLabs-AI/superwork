@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, fmtTime, listOf, asObj } from '../api'
-import { Badge, StatusBadge } from '../ui'
+import { Badge, StatusBadge, Select } from '../ui'
 
 export default function Runs() {
   const [status, setStatus] = useState('')
@@ -11,10 +11,10 @@ export default function Runs() {
     <div>
       <div className="page-head">
         <div><h1>运行台</h1><p>每次运行固定 callable 版本，事件流哈希链、检查点可恢复、可回放；写操作 100% 经审批。</p></div>
-        <select className="input" style={{ width: 180 }} value={status} onChange={(e) => setStatus(e.target.value)}>
+        <Select className="input" style={{ width: 180 }} value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">全部状态</option>
           {['queued', 'running', 'waiting_approval', 'waiting_input', 'succeeded', 'failed', 'cancelled'].map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
+        </Select>
       </div>
       <div className="card">
         {listOf(runs.data).length === 0 ? <div className="empty">暂无运行记录</div> : (

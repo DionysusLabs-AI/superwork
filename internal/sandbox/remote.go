@@ -58,11 +58,41 @@ func (s *Service) Enabled() bool {
 	return s.RemoteURL != "" || s.Root != ""
 }
 
-func scopeFor(tenantID uuid.UUID, appID *uuid.UUID, runID uuid.UUID) string {
+func scopeFor(tenantID uuid.UUID, appID *uuid.UUID, wsID uuid.UUID) string {
+	app := "none"
 	if appID != nil && *appID != uuid.Nil {
-		return fmt.Sprintf("t-%s/a-%s", tenantID.String(), appID.String())
+		app = appID.String()
 	}
-	return fmt.Sprintf("t-%s/r-%s", tenantID.String(), runID.String())
+	// The workspace key (wsID) is the session id for chat apps (so files persist across turns)
+	// or the run id otherwise; including it isolates users/sessions within the same app.
+	return fmt.Sprintf("t-%s/a-%s/w-%s", tenantID.String(), app, wsID.String())
+}
+
+// FileInput is a file pushed into a sandbox workspace before execution.
+type FileInput struct {
+	Name string
+	Data []byte
+}
+
+// PutFiles uploads files into the persistent workspace for the given workspace key. It reuses
+// the execute endpoint's pre-run file staging (no code is executed).
+func (s *Service) PutFiles(ctx context.Context, tenantID uuid.UUID, appID *uuid.UUID, wsID uuid.UUID, files []FileInput) error {
+	if s == nil || s.RemoteURL == "" {
+		return apperr.New(apperr.CodeSandboxDisabled, "代码沙箱未配置（SANDBOX_URL 为空）")
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	arr := make([]map[string]any, 0, len(files))
+	for _, f := range files {
+		arr = append(arr, map[string]any{"name": f.Name, "data_base64": base64.StdEncoding.EncodeToString(f.Data)})
+	}
+	payload := map[string]any{
+		"scope": scopeFor(tenantID, appID, wsID), "code": "pass\n", "stdin": "",
+		"timeout_ms": 5000, "persist": true, "collect": false, "files": arr,
+	}
+	var resp remoteExecResp
+	return s.remoteCall(ctx, "/v1/execute", payload, &resp)
 }
 
 func (s *Service) remoteCall(ctx context.Context, path string, payload any, out any) error {
@@ -149,8 +179,11 @@ func (s *Service) RunPython(ctx context.Context, tenantID uuid.UUID, appID *uuid
 		}
 		return nil, apperr.New(apperr.CodeSandboxDisabled, "Python 代码执行需要 code-sandboxd（compose --profile code）")
 	}
-	if timeoutMS <= 0 || timeoutMS > 30000 {
+	if timeoutMS <= 0 {
 		timeoutMS = 10000
+	}
+	if timeoutMS > 120000 {
+		timeoutMS = 120000
 	}
 	payload := map[string]any{
 		"scope": scopeFor(tenantID, appID, runID), "code": code, "stdin": stdin,

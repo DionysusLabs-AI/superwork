@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,7 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"gopkg.in/yaml.v3"
+	"github.com/jackc/pgx/v5"
 
 	"superwork/internal/apperr"
 	"superwork/internal/approval"
@@ -43,7 +41,17 @@ func (a *API) decideApprovalByID(ctx context.Context, p *identity.Principal, id 
 	if ap.RunID != nil {
 		if r, rerr := a.runs.GetRun(ctx, p.TenantID, *ap.RunID); rerr == nil {
 			if err := a.auth.OnSpace(ctx, p, r.SpaceID, true); err != nil {
-				return nil, nil, err
+				// Tenant may allow members to approve write operations of their own runs
+				// (member_self_approve, default off).
+				allowedSelf := false
+				if ap.Kind == "tool_write" && r.UserID == p.UserID {
+					if feat, ferr := a.caps.TenantFeatures(ctx, p.TenantID); ferr == nil && feat.MemberSelfApprove {
+						allowedSelf = true
+					}
+				}
+				if !allowedSelf {
+					return nil, nil, err
+				}
 			}
 		}
 	}
@@ -419,7 +427,20 @@ func (a *API) handleAuditExport(c *gin.Context) {
 	c.Data(200, "text/csv; charset=utf-8", buf.Bytes())
 }
 
-// ---------- drive (云盘) ----------
+// ---------- drive (文档管理，历史接口路径 /drive 保持不变) ----------
+
+func parseDriveTags(raw string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, t := range strings.Split(raw, ",") {
+		t = strings.TrimSpace(t)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
 
 func (a *API) handleListDriveFiles(c *gin.Context) {
 	p := principal(c)
@@ -428,8 +449,16 @@ func (a *API) handleListDriveFiles(c *gin.Context) {
 		a.fail(c, err)
 		return
 	}
-	rows, err := a.st.Pool.Query(c.Request.Context(), `SELECT id,filename,mime,size,sha256,space_id,uploaded_by,created_at FROM drive_files
-		WHERE tenant_id=$1 AND ($2 OR space_id = ANY($3)) ORDER BY created_at DESC LIMIT 200`, p.TenantID, scope.IsTenantAdmin, scope.SpaceIDs)
+	rows, err := a.st.Pool.Query(c.Request.Context(), `
+		SELECT f.id,f.filename,f.mime,f.size,f.sha256,f.space_id,f.uploaded_by,f.created_at,f.folder_id,COALESCE(fo.name,''),
+		       f.category,f.tags,f.description,f.classification,f.archive_no,f.enabled,f.updated_at,COALESCE(u.email,''),
+		       f.visibility,f.owner_dept_id,f.version,
+		       (SELECT count(*) FROM documents d WHERE d.drive_file_id=f.id AND d.deleted_at IS NULL) AS kb_refs
+		FROM drive_files f
+		LEFT JOIN drive_folders fo ON fo.id=f.folder_id
+		LEFT JOIN users u ON u.id=f.uploaded_by
+		WHERE f.tenant_id=$1
+		ORDER BY f.created_at DESC LIMIT 1000`, p.TenantID)
 	if err != nil {
 		a.fail(c, err)
 		return
@@ -438,12 +467,31 @@ func (a *API) handleListDriveFiles(c *gin.Context) {
 	out := []map[string]any{}
 	for rows.Next() {
 		var id, spaceID uuid.UUID
-		var filename, mime, sha string
+		var filename, mime, sha, folderName, category, description, archiveNo, uploader string
 		var size int64
-		var by *uuid.UUID
-		var created time.Time
-		if rows.Scan(&id, &filename, &mime, &size, &sha, &spaceID, &by, &created) == nil {
-			out = append(out, map[string]any{"id": id, "filename": filename, "mime": mime, "size": size, "sha256": sha, "space_id": spaceID, "uploaded_by": by, "created_at": created})
+		var by, folderID *uuid.UUID
+		var tags []string
+		var classification int
+		var enabled bool
+		var created, updated time.Time
+		var visibility string
+		var ownerDept *uuid.UUID
+		var version, kbRefs int
+		if rows.Scan(&id, &filename, &mime, &size, &sha, &spaceID, &by, &created, &folderID, &folderName,
+			&category, &tags, &description, &classification, &archiveNo, &enabled, &updated, &uploader, &visibility, &ownerDept, &version, &kbRefs) == nil {
+			if !driveVisible(scope, visibility, ownerDept, by, spaceID, "drive_file", id) || classification > scope.ClassificationMax {
+				continue
+			}
+			if tags == nil {
+				tags = []string{}
+			}
+			out = append(out, map[string]any{
+				"id": id, "filename": filename, "mime": mime, "size": size, "sha256": sha, "space_id": spaceID,
+				"uploaded_by": by, "uploader": uploader, "created_at": created, "updated_at": updated,
+				"folder_id": folderID, "folder_name": folderName, "category": category, "tags": tags,
+				"description": description, "classification": classification, "archive_no": archiveNo, "enabled": enabled,
+				"visibility": visibility, "owner_dept_id": ownerDept, "version": version, "kb_refs": kbRefs,
+			})
 		}
 	}
 	okList(c, out)
@@ -480,7 +528,7 @@ func (a *API) handleUploadDriveFile(c *gin.Context) {
 		return
 	}
 	if fh.Size > 20<<20 {
-		a.fail(c, apperr.New(apperr.CodeValidation, "云盘单文件不超过 20MB"))
+		a.fail(c, apperr.New(apperr.CodeValidation, "单个文档不超过 20MB"))
 		return
 	}
 	f, err := fh.Open()
@@ -499,21 +547,71 @@ func (a *API) handleUploadDriveFile(c *gin.Context) {
 	id := uuid.New()
 	key := objstore.SafeKey("drive", p.TenantID.String(), spaceID.String(), id.String(), fh.Filename)
 	mime := fh.Header.Get("Content-Type")
-	if mime == "" {
-		mime = guessMime(fh.Filename)
+	if mime == "" || mime == "application/octet-stream" {
+		if m := guessMime(fh.Filename); m != "" {
+			mime = m
+		}
 	}
 	if err := a.obj.Put(c.Request.Context(), key, data, mime); err != nil {
 		a.fail(c, apperr.New(apperr.CodeInternal, "写入对象存储失败: "+err.Error()))
 		return
 	}
-	_, err = a.st.Pool.Exec(c.Request.Context(), `INSERT INTO drive_files(id,tenant_id,space_id,filename,mime,size,s3_key,sha256,uploaded_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		id, p.TenantID, spaceID, fh.Filename, mime, len(data), key, sha, p.UserID)
+	var folderID *uuid.UUID
+	if fidStr := strings.TrimSpace(c.PostForm("folder_id")); fidStr != "" {
+		if fid, ferr := uuid.Parse(fidStr); ferr == nil {
+			var fspace uuid.UUID
+			if qerr := a.st.Pool.QueryRow(c.Request.Context(), `SELECT space_id FROM drive_folders WHERE id=$1 AND tenant_id=$2`, fid, p.TenantID).Scan(&fspace); qerr == nil && fspace == spaceID {
+				folderID = &fid
+			}
+		}
+	}
+	category := strings.TrimSpace(c.PostForm("category"))
+	description := strings.TrimSpace(c.PostForm("description"))
+	archiveNo := strings.TrimSpace(c.PostForm("archive_no"))
+	if archiveNo == "" {
+		archiveNo = "ARC-" + time.Now().Format("20060102") + "-" + strings.ToUpper(id.String()[:6])
+	}
+	tags := parseDriveTags(c.PostForm("tags"))
+	classification, _ := strconv.Atoi(strings.TrimSpace(c.PostForm("classification")))
+	if classification < 0 || classification > 3 {
+		classification = 1
+	}
+	ownerDept := a.userPrimaryDept(c.Request.Context(), p.TenantID, p.UserID)
+	visibility := strings.TrimSpace(c.PostForm("visibility"))
+	if visibility == "" {
+		if ownerDept != nil {
+			visibility = "dept"
+		} else {
+			visibility = "tenant"
+		}
+	}
+	switch visibility {
+	case "tenant", "dept", "private", "space":
+	default:
+		visibility = "tenant"
+	}
+	if visibility == "dept" && ownerDept == nil {
+		visibility = "tenant"
+	}
+	err = a.st.Tx(c.Request.Context(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(c.Request.Context(), `INSERT INTO drive_files(id,tenant_id,space_id,filename,mime,size,s3_key,sha256,uploaded_by,folder_id,category,tags,description,classification,archive_no,visibility,owner_dept_id,version,enabled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,1,true)`,
+			id, p.TenantID, spaceID, fh.Filename, mime, len(data), key, sha, p.UserID, folderID, category, tags, description, classification, archiveNo, visibility, ownerDept); err != nil {
+			return err
+		}
+		var verID uuid.UUID
+		if err := tx.QueryRow(c.Request.Context(), `INSERT INTO drive_file_versions(tenant_id,drive_file_id,version,filename,mime,size,s3_key,sha256,uploaded_by) VALUES ($1,$2,1,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			p.TenantID, id, fh.Filename, mime, len(data), key, sha, p.UserID).Scan(&verID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(c.Request.Context(), `UPDATE drive_files SET current_version_id=$2 WHERE id=$1`, id, verID)
+		return err
+	})
 	if err != nil {
 		a.fail(c, err)
 		return
 	}
-	a.audit(c, "drive.upload", "drive_file", id.String(), "ok", map[string]any{"filename": fh.Filename, "size": len(data)})
-	c.JSON(201, gin.H{"id": id, "filename": fh.Filename, "size": len(data), "mime": mime, "sha256": sha, "space_id": spaceID, "url": "/api/v1/drive/files/" + id.String() + "/download"})
+	a.audit(c, "drive.upload", "drive_file", id.String(), "ok", map[string]any{"filename": fh.Filename, "size": len(data), "archive_no": archiveNo, "visibility": visibility})
+	c.JSON(201, gin.H{"id": id, "filename": fh.Filename, "size": len(data), "mime": mime, "sha256": sha, "space_id": spaceID, "folder_id": folderID, "category": category, "tags": tags, "description": description, "classification": classification, "archive_no": archiveNo, "visibility": visibility, "owner_dept_id": ownerDept, "url": "/api/v1/drive/files/" + id.String() + "/download"})
 }
 
 func (a *API) handleDownloadDriveFile(c *gin.Context) {
@@ -524,13 +622,21 @@ func (a *API) handleDownloadDriveFile(c *gin.Context) {
 	p := principal(c)
 	var filename, mime, key string
 	var spaceID uuid.UUID
-	err := a.st.Pool.QueryRow(c.Request.Context(), `SELECT filename,mime,s3_key,space_id FROM drive_files WHERE id=$1 AND tenant_id=$2`, id, p.TenantID).Scan(&filename, &mime, &key, &spaceID)
+	var visibility string
+	var ownerDept, uploadedBy *uuid.UUID
+	var classification int
+	err := a.st.Pool.QueryRow(c.Request.Context(), `SELECT filename,mime,s3_key,space_id,visibility,owner_dept_id,uploaded_by,classification FROM drive_files WHERE id=$1 AND tenant_id=$2`, id, p.TenantID).Scan(&filename, &mime, &key, &spaceID, &visibility, &ownerDept, &uploadedBy, &classification)
 	if err != nil {
-		a.fail(c, apperr.New(apperr.CodeNotFound, "云盘文件不存在"))
+		a.fail(c, apperr.New(apperr.CodeNotFound, "文档不存在"))
 		return
 	}
-	if err := a.auth.OnSpace(c.Request.Context(), p, spaceID, false); err != nil {
-		a.fail(c, err)
+	scope, serr := a.auth.Scope(c.Request.Context(), p)
+	if serr != nil {
+		a.fail(c, serr)
+		return
+	}
+	if !driveVisible(scope, visibility, ownerDept, uploadedBy, spaceID, "drive_file", id) || classification > scope.ClassificationMax {
+		a.fail(c, apperr.New(apperr.CodeAuthzDenied, "无权访问该文档"))
 		return
 	}
 	data, err := a.obj.Get(c.Request.Context(), key)
@@ -551,126 +657,85 @@ func (a *API) handleDeleteDriveFile(c *gin.Context) {
 		return
 	}
 	p := principal(c)
-	var key string
+	ctx := c.Request.Context()
 	var spaceID uuid.UUID
-	err := a.st.Pool.QueryRow(c.Request.Context(), `SELECT s3_key, space_id FROM drive_files WHERE id=$1 AND tenant_id=$2`, id, p.TenantID).Scan(&key, &spaceID)
+	var uploadedBy *uuid.UUID
+	err := a.st.Pool.QueryRow(ctx, `SELECT space_id, uploaded_by FROM drive_files WHERE id=$1 AND tenant_id=$2`, id, p.TenantID).Scan(&spaceID, &uploadedBy)
 	if err != nil {
-		a.fail(c, apperr.New(apperr.CodeNotFound, "云盘文件不存在"))
+		a.fail(c, apperr.New(apperr.CodeNotFound, "文档不存在"))
 		return
 	}
-	if err := a.auth.OnSpace(c.Request.Context(), p, spaceID, true); err != nil {
+	if uploadedBy == nil || *uploadedBy != p.UserID {
+		if err := a.auth.OnSpace(ctx, p, spaceID, true); err != nil {
+			a.fail(c, err)
+			return
+		}
+	}
+	// 被知识库引用时默认拒绝；显式 cascade=true 才级联从知识库移除（软删）
+	refRows, err := a.st.Pool.Query(ctx, `SELECT d.id, ds.name FROM documents d JOIN datasets ds ON ds.id=d.dataset_id
+		WHERE d.drive_file_id=$1 AND d.deleted_at IS NULL`, id)
+	if err != nil {
 		a.fail(c, err)
 		return
 	}
-	_, _ = a.st.Pool.Exec(c.Request.Context(), `DELETE FROM drive_files WHERE id=$1 AND tenant_id=$2`, id, p.TenantID)
+	var refDocIDs []uuid.UUID
+	var refDatasets []string
+	for refRows.Next() {
+		var did uuid.UUID
+		var dsName string
+		if refRows.Scan(&did, &dsName) == nil {
+			refDocIDs = append(refDocIDs, did)
+			refDatasets = append(refDatasets, dsName)
+		}
+	}
+	refRows.Close()
+	cascade := c.Query("cascade") == "true"
+	if len(refDocIDs) > 0 && !cascade {
+		a.fail(c, apperr.New(apperr.CodeConflict, "该文档仍被知识库引用，请先从知识库移除，或使用级联删除（同时从知识库移除）").
+			WithDetails(map[string]any{"documents": len(refDocIDs), "datasets": refDatasets}))
+		return
+	}
+	keyRows, err := a.st.Pool.Query(ctx, `SELECT s3_key FROM drive_file_versions WHERE drive_file_id=$1`, id)
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
+	keySet := map[string]bool{}
+	for keyRows.Next() {
+		var k string
+		if keyRows.Scan(&k) == nil && k != "" {
+			keySet[k] = true
+		}
+	}
+	keyRows.Close()
+	var curKey string
+	_ = a.st.Pool.QueryRow(ctx, `SELECT s3_key FROM drive_files WHERE id=$1 AND tenant_id=$2`, id, p.TenantID).Scan(&curKey)
+	if curKey != "" {
+		keySet[curKey] = true
+	}
+	err = a.st.Tx(ctx, func(tx pgx.Tx) error {
+		if len(refDocIDs) > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE documents SET deleted_at=now(), updated_at=now() WHERE drive_file_id=$1 AND deleted_at IS NULL`, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM chunks WHERE document_id = ANY($1)`, refDocIDs); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM drive_files WHERE id=$1 AND tenant_id=$2`, id, p.TenantID)
+		return err
+	})
+	if err != nil {
+		a.fail(c, err)
+		return
+	}
 	if a.obj != nil {
-		_ = a.obj.Delete(c.Request.Context(), key)
-	}
-	a.audit(c, "drive.delete", "drive_file", id.String(), "ok", nil)
-	c.JSON(200, gin.H{"ok": true})
-}
-
-// ---------- pack catalog ----------
-
-type catalogPack struct {
-	Key          string `json:"key"`
-	Directory    string `json:"-"`
-	Title        string `json:"title"`
-	Version      string `json:"version"`
-	License      string `json:"license"`
-	Description  string `json:"description"`
-	RequiresCore string `json:"requires_core"`
-	CallableCnt  int    `json:"callable_count"`
-}
-
-func (a *API) scanCatalog() ([]catalogPack, error) {
-	root := a.cfg.PacksDir
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return []catalogPack{}, nil
-	}
-	out := []catalogPack{}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		p := filepath.Join(root, e.Name(), "pack.yaml")
-		raw, rerr := os.ReadFile(p)
-		if rerr != nil {
-			continue
-		}
-		var m struct {
-			ID       string `yaml:"id"`
-			Version  string `yaml:"version"`
-			Title    string `yaml:"title"`
-			License  string `yaml:"license"`
-			Requires struct {
-				Core string `yaml:"core"`
-			} `yaml:"requires"`
-			Callables []any `yaml:"callables"`
-		}
-		if yaml.Unmarshal(raw, &m) != nil || m.ID == "" {
-			continue
-		}
-		out = append(out, catalogPack{Key: m.ID, Directory: e.Name(), Title: m.Title, Version: m.Version, License: m.License, Description: "内置场景包", RequiresCore: m.Requires.Core, CallableCnt: len(m.Callables)})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
-	return out, nil
-}
-
-func (a *API) handlePackCatalog(c *gin.Context) {
-	items, err := a.scanCatalog()
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	okList(c, items)
-}
-
-func (a *API) handleInstallCatalogPack(c *gin.Context) {
-	key := c.Param("key")
-	items, err := a.scanCatalog()
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	var found *catalogPack
-	for i := range items {
-		if items[i].Key == key {
-			found = &items[i]
-			break
+		for k := range keySet {
+			_ = a.obj.Delete(ctx, k)
 		}
 	}
-	if found == nil {
-		a.fail(c, apperr.New(apperr.CodeNotFound, "内置场景包不存在: "+key))
-		return
-	}
-	dir := filepath.Join(a.cfg.PacksDir, found.Directory)
-	if filepath.Base(dir) != found.Directory {
-		a.fail(c, apperr.New(apperr.CodeValidation, "非法场景包目录"))
-		return
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "pack.yaml"))
-	if err != nil {
-		a.fail(c, apperr.New(apperr.CodeNotFound, "读取 pack.yaml 失败"))
-		return
-	}
-	p := principal(c)
-	if err := a.id.RequireTenantAdmin(c.Request.Context(), p); err != nil {
-		a.fail(c, err)
-		return
-	}
-	files := map[string]string{"_catalog_dir": dir}
-	if evalRaw, rerr := os.ReadFile(filepath.Join(dir, "evals", "manifest.yaml")); rerr == nil {
-		files["evals/manifest.yaml"] = string(evalRaw)
-	}
-	res, err := a.pack.Install(c.Request.Context(), p.TenantID, string(raw), files, "", false)
-	if err != nil {
-		a.fail(c, err)
-		return
-	}
-	a.audit(c, "pack.install_catalog", "pack", res.Key, "ok", map[string]any{"version": res.Version})
-	c.JSON(201, res)
+	a.audit(c, "drive.delete", "drive_file", id.String(), "ok", map[string]any{"cascade": cascade, "removed_documents": len(refDocIDs)})
+	c.JSON(200, gin.H{"ok": true, "removed_documents": len(refDocIDs)})
 }
 
 // ---------- webhook (public) ----------

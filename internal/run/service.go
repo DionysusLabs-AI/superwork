@@ -81,7 +81,7 @@ func NewService(st *store.Store, cfg *config.Config, id *identity.Service, az *a
 	return &Service{st: st, cfg: cfg, id: id, authz: az, reg: reg, inv: inv, svc: svc, approval: appr, audit: aud}
 }
 
-func (s *Service) SetWorker(w *jobs.Worker) { s.worker = w }
+func (s *Service) SetWorker(w *jobs.Worker)              { s.worker = w }
 func (s *Service) SetCapabilities(c *capability.Service) { s.caps = c }
 
 // CreateRun creates a queued run and enqueues its execution job.
@@ -481,7 +481,7 @@ func isTerminal(st string) bool {
 }
 
 func inputText(in map[string]any) string {
-	for _, k := range []string{"input", "query", "message", "question", "text", "prompt"} {
+	for _, k := range []string{"display_text", "input", "query", "message", "question", "text", "prompt"} {
 		if v, ok := in[k].(string); ok && v != "" {
 			return v
 		}

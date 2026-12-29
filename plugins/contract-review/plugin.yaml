@@ -1,0 +1,12 @@
+key: contract-review
+version: 1.0.0
+title: 合同审查
+description: 上传合同，按法律法规、公司制度与范本逐项审查并定位原文，支持逐项处置与导出 Word 报告。
+entrypoint: bin/plugin
+ui: ui
+permissions:
+  - llm.chat
+  - doc.parse
+  - doc.render
+  - storage
+  - audit

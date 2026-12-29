@@ -283,6 +283,38 @@ func (s *Service) UpdateApp(ctx context.Context, p *identity.Principal, id uuid.
 	return s.GetApp(ctx, p.TenantID, id)
 }
 
+// EnsureSystemConfig mutates and publishes an app's config on behalf of internal provisioning
+// (no principal permission check; used only for the built-in workbench assistant). It also
+// publishes when the draft differs from the latest published version.
+func (s *Service) EnsureSystemConfig(ctx context.Context, tenantID, id, actor uuid.UUID, mutate func(cfg map[string]any) bool) (*App, error) {
+	a, err := s.GetApp(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	cfg := map[string]any{}
+	_ = json.Unmarshal(a.Config, &cfg)
+	changed := false
+	if mutate != nil {
+		changed = mutate(cfg)
+	}
+	cfgJSON, _ := json.Marshal(cfg)
+	hash := hashApp(a.Kind, a.CallableRef, cfg)
+	var pubHash string
+	_ = s.st.Pool.QueryRow(ctx, `SELECT hash FROM app_versions WHERE app_id=$1 ORDER BY version DESC LIMIT 1`, id).Scan(&pubHash)
+	if !changed && pubHash == hash {
+		return a, nil
+	}
+	if _, err := s.st.Pool.Exec(ctx, `UPDATE apps SET config=$1, draft_hash=$2, autosaved_at=now(), updated_at=now() WHERE id=$3 AND tenant_id=$4`, cfgJSON, hash, id, tenantID); err != nil {
+		return nil, err
+	}
+	if err := s.st.Tx(ctx, func(tx pgx.Tx) error {
+		return s.syncResources(ctx, tx, a.ID, tenantID, a.Kind, a.CallableRef, cfg)
+	}); err != nil {
+		return nil, err
+	}
+	return s.PublishNow(ctx, tenantID, id, actor, nil)
+}
+
 // Validate performs pre-publish checks.
 func (s *Service) Validate(ctx context.Context, tenantID, id uuid.UUID) ([]ValidationIssue, error) {
 	a, err := s.GetApp(ctx, tenantID, id)
@@ -575,6 +607,22 @@ func (s *Service) PublishNow(ctx context.Context, tenantID, id, actor uuid.UUID,
 		return nil, err
 	}
 	return s.GetApp(ctx, tenantID, id)
+}
+
+// DeleteApp permanently removes a draft or archived app (published apps must be archived first).
+func (s *Service) DeleteApp(ctx context.Context, p *identity.Principal, id uuid.UUID) error {
+	a, err := s.GetApp(ctx, p.TenantID, id)
+	if err != nil {
+		return err
+	}
+	if err := s.auth.OnSpace(ctx, p, a.SpaceID, true); err != nil {
+		return err
+	}
+	if a.Status == "published" {
+		return apperr.New(apperr.CodeConflict, "应用处于已发布状态，请先下架后再删除")
+	}
+	_, err = s.st.Pool.Exec(ctx, `DELETE FROM apps WHERE id=$1 AND tenant_id=$2`, id, p.TenantID)
+	return err
 }
 
 func (s *Service) ArchiveNow(ctx context.Context, tenantID, id, actor uuid.UUID, approvalID *uuid.UUID) (*App, error) {

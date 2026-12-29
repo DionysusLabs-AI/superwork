@@ -20,6 +20,6 @@ echo "approvals pending: $(g '/approvals?status=pending' | python3 -c 'import sy
 echo "eval tasks: $(g /eval-tasks | python3 -c 'import sys,json;print(len(json.load(sys.stdin)["items"]))')"
 echo "usage: $(g /usage | python3 -c 'import sys,json;print(json.load(sys.stdin)["pu_equivalent"])')"
 echo "audit verify: $(g /audit/verify | python3 -c 'import sys,json;print(json.load(sys.stdin)["ok"])')"
-echo "packs: $(g /packs | python3 -c 'import sys,json;print([p["key"] for p in json.load(sys.stdin)["items"]])')"
+echo "plugins: $(g /plugins | python3 -c 'import sys,json;print([p["key"] for p in json.load(sys.stdin)["items"]])')"
 echo "web index title: $(curl -sS "$BASE/" | grep -o '<title>[^<]*' | head -1)"
 echo "UI API smoke OK"

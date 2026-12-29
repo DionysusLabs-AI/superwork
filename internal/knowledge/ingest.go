@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -21,8 +22,10 @@ import (
 type parsedIR struct {
 	Markdown string `json:"markdown"`
 	Pages    []struct {
-		Page   int    `json:"page"`
-		Text   string `json:"text"`
+		Page   int     `json:"page"`
+		Text   string  `json:"text"`
+		Width  float64 `json:"width,omitempty"`
+		Height float64 `json:"height,omitempty"`
 		Blocks []struct {
 			Text string    `json:"text"`
 			BBox []float64 `json:"bbox"`
@@ -35,23 +38,34 @@ type parsedIR struct {
 	Meta map[string]any `json:"meta"`
 }
 
-// ProcessDocument is the doc.ingest job handler.
+// ProcessDocument is the doc.ingest / kb.sync job handler.
 func (s *Service) ProcessDocument(ctx context.Context, docID uuid.UUID) error {
 	var dsID, tenantID uuid.UUID
-	var s3Key, filename, mime string
-	err := s.st.Pool.QueryRow(ctx, `SELECT d.dataset_id, ds.tenant_id, d.s3_key, d.filename, d.mime
-		FROM documents d JOIN datasets ds ON ds.id=d.dataset_id WHERE d.id=$1`, docID).Scan(&dsID, &tenantID, &s3Key, &filename, &mime)
+	var s3Key, filename, mime, sha string
+	var docVersion int
+	err := s.st.Pool.QueryRow(ctx, `SELECT d.dataset_id, ds.tenant_id, d.s3_key, d.filename, d.mime, d.sha256, d.version
+		FROM documents d JOIN datasets ds ON ds.id=d.dataset_id WHERE d.id=$1`, docID).Scan(&dsID, &tenantID, &s3Key, &filename, &mime, &sha, &docVersion)
 	if store.IsNoRows(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	if docVersion <= 0 {
+		docVersion = 1
+	}
 	ds, err := s.GetDataset(ctx, tenantID, dsID)
 	if err != nil {
 		return err
 	}
-	_, _ = s.st.Pool.Exec(ctx, `UPDATE documents SET status='parsing', error='', updated_at=now() WHERE id=$1`, docID)
+	// 并发保护：同一文档只允许一个处理者（避免同步导入与队列 worker 重复写入分块）
+	tag, terr := s.st.Pool.Exec(ctx, `UPDATE documents SET status='parsing', error='', updated_at=now() WHERE id=$1 AND status IN ('pending','failed')`, docID)
+	if terr != nil {
+		return terr
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
 	data, err := s.objs.Get(ctx, s3Key)
 	if err != nil {
 		return s.failDoc(ctx, docID, "读取对象存储失败: "+err.Error())
@@ -64,14 +78,18 @@ func (s *Service) ProcessDocument(ctx context.Context, docID uuid.UUID) error {
 	parsedKey := s3Key + ".parsed.json"
 	_ = s.objs.Put(ctx, parsedKey, irJSON, "application/json")
 	_, _ = s.st.Pool.Exec(ctx, `UPDATE documents SET status='indexing', page_count=$2, updated_at=now() WHERE id=$1`, docID, len(ir.Pages))
-	_, _ = s.st.Pool.Exec(ctx, `UPDATE document_versions SET parsed_s3_key=$2, page_count=$3 WHERE document_id=$1 AND version=1`, docID, parsedKey, len(ir.Pages))
+	// 版本记录按文档当前 version 写入（替换内容会生成新 version），解析成功后才替换旧分块
+	_, _ = s.st.Pool.Exec(ctx, `INSERT INTO document_versions(document_id,version,s3_key,sha256,parsed_s3_key,page_count)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT (document_id,version) DO UPDATE SET s3_key=EXCLUDED.s3_key, sha256=EXCLUDED.sha256, parsed_s3_key=EXCLUDED.parsed_s3_key, page_count=EXCLUDED.page_count`,
+		docID, docVersion, s3Key, sha, parsedKey, len(ir.Pages))
 
 	drafts := buildChunks(ir, ds.ChunkPolicy)
 	if _, err := s.st.Pool.Exec(ctx, `DELETE FROM chunks WHERE document_id=$1`, docID); err != nil {
 		return err
 	}
 	var versionID uuid.UUID
-	if err := s.st.Pool.QueryRow(ctx, `SELECT id FROM document_versions WHERE document_id=$1 AND version=1`, docID).Scan(&versionID); err != nil {
+	if err := s.st.Pool.QueryRow(ctx, `SELECT id FROM document_versions WHERE document_id=$1 AND version=$2`, docID, docVersion).Scan(&versionID); err != nil {
 		return err
 	}
 	cfgName := "simple"
@@ -108,7 +126,10 @@ func (s *Service) ProcessDocument(ctx context.Context, docID uuid.UUID) error {
 			return s.failDoc(ctx, docID, err.Error())
 		}
 	}
-	_, err = s.st.Pool.Exec(ctx, `UPDATE documents SET status='ready', updated_at=now() WHERE id=$1`, docID)
+	_, err = s.st.Pool.Exec(ctx, `UPDATE documents SET status='ready', updated_at=now(),
+		sync_status = CASE WHEN drive_file_id IS NOT NULL THEN 'synced' ELSE sync_status END,
+		sync_error = CASE WHEN drive_file_id IS NOT NULL THEN '' ELSE sync_error END
+		WHERE id=$1`, docID)
 	return err
 }
 
@@ -116,7 +137,10 @@ func (s *Service) failDoc(ctx context.Context, docID uuid.UUID, msg string) erro
 	if len(msg) > 1000 {
 		msg = msg[:1000]
 	}
-	_, _ = s.st.Pool.Exec(ctx, `UPDATE documents SET status='failed', error=$2, updated_at=now() WHERE id=$1`, docID, msg)
+	_, _ = s.st.Pool.Exec(ctx, `UPDATE documents SET status='failed', error=$2, updated_at=now(),
+		sync_status = CASE WHEN drive_file_id IS NOT NULL THEN 'failed' ELSE sync_status END,
+		sync_error = CASE WHEN drive_file_id IS NOT NULL THEN $2 ELSE sync_error END
+		WHERE id=$1`, docID, msg)
 	return fmt.Errorf("%s", msg)
 }
 
@@ -447,4 +471,115 @@ func truncateStr(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "..."
+}
+
+// ExtractText parses an uploaded document via docengine and returns plain text/markdown
+// for chat attachment context (not persisted to any knowledge dataset).
+func (s *Service) ExtractText(ctx context.Context, filename, mime string, data []byte) (string, error) {
+	ir, err := s.callDocEngineParse(ctx, filename, mime, data)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(ir.Markdown) != "" {
+		return ir.Markdown, nil
+	}
+	var sb strings.Builder
+	for _, pg := range ir.Pages {
+		if t := strings.TrimSpace(pg.Text); t != "" {
+			sb.WriteString(t)
+			sb.WriteString("\n\n")
+		}
+	}
+	for _, tb := range ir.Tables {
+		if t := strings.TrimSpace(tb.Markdown); t != "" {
+			sb.WriteString(t)
+			sb.WriteString("\n\n")
+		}
+	}
+	return strings.TrimSpace(sb.String()), nil
+}
+
+// ErrOCRUnavailable is returned when the docengine sidecar does not have PaddleOCR installed.
+var ErrOCRUnavailable = errors.New("ocr unavailable")
+
+// OCR extracts text from an image through docengine's PaddleOCR endpoint.
+func (s *Service) OCR(ctx context.Context, filename string, data []byte) (string, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := w.CreateFormFile("file", filename)
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(data); err != nil {
+		return "", err
+	}
+	_ = w.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.docEngine+"/ocr", &buf)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := s.hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusNotImplemented || resp.StatusCode == http.StatusServiceUnavailable {
+		return "", ErrOCRUnavailable
+	}
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("docengine ocr status %d: %s", resp.StatusCode, truncateStr(string(raw), 200))
+	}
+	var out struct {
+		Text  string `json:"text"`
+		Lines []struct {
+			Text string `json:"text"`
+		} `json:"lines"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out.Text) == "" && len(out.Lines) > 0 {
+		parts := make([]string, 0, len(out.Lines))
+		for _, l := range out.Lines {
+			parts = append(parts, l.Text)
+		}
+		out.Text = strings.Join(parts, "\n")
+	}
+	return strings.TrimSpace(out.Text), nil
+}
+
+// ParseStructured calls docengine /parse and returns the raw parsed IR map
+// (markdown, pages[{page,width,height,text,blocks[{text,bbox}]}], tables, meta).
+func (s *Service) ParseStructured(ctx context.Context, filename, mime string, data []byte) (map[string]any, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := w.CreateFormFile("file", filename)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := part.Write(data); err != nil {
+		return nil, err
+	}
+	_ = w.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.docEngine+"/parse", &buf)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := s.hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("docengine status %d: %s", resp.StatusCode, truncateStr(string(raw), 200))
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
